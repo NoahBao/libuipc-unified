@@ -114,8 +114,9 @@ frames to optimize one shared control.
 - Use the CUDA backend, a fixed positive time step and a fixed DoF layout.
   Backward requires the BDF1 predictor. With BDF1, `is_dynamic = 0`
   resets velocity carryover while retaining the incremental inertial term.
-  BDF2 supports forward simulation. A BDF2 backward request raises an
-  exception because the adjoint requires terms from two previous steps.
+  BDF2, Newmark and SDIRK2 support forward simulation only. A backward
+  request with one of them, or with the contact velocity filter, raises an
+  exception because the adjoint covers only the plain BDF1 step.
   Use standard IPC for differentiable contact.
   The backend rejects AL-IPC multiplier-history differentiation.
 - With contact enabled, specify finite nonnegative resistance. Hold the

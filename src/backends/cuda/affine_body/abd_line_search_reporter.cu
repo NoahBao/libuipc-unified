@@ -67,6 +67,30 @@ namespace
         }
     }
 
+    __global__ void abd_line_search_reporter_state_energy_kernel(
+        cuda_tool::CBufferView<IndexT>              is_fixed,
+        cuda_tool::CBufferView<ABDJacobiDyadicMass> masses,
+        cuda_tool::CBufferView<Vector12>            qs,
+        cuda_tool::CBufferView<Vector12>            q_vs,
+        cuda_tool::CBufferView<Vector12>            gravities,
+        cuda_tool::BufferView<Float>                kinetic,
+        cuda_tool::BufferView<Float>                gravity,
+        int                                         n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        kinetic(i) = 0.0;
+        gravity(i) = 0.0;
+        if(is_fixed(i))
+            return;
+        const auto&    M  = masses(i);
+        const Vector12 Mv = M * q_vs(i);
+        const Vector12 Mg = M * gravities(i);
+        kinetic(i)        = 0.5 * q_vs(i).dot(Mv);
+        gravity(i)        = -qs(i).dot(Mg);
+    }
+
     __global__ void abd_line_search_reporter_combine_energy_kernel(
         cuda_tool::CVarView<Float> kinetic_energy,
         cuda_tool::CVarView<Float> shape_energy,
@@ -183,6 +207,9 @@ void ABDLineSearchReporter::Impl::compute_energy(LineSearcher::ComputeEnergyInfo
 
         for(auto&& [i, R] : enumerate(reporter_view))
         {
+            // (before the first frame no constraint is active)
+            if(counts[i] == 0)
+                continue;
             ComputeEnergyInfo this_info{side_streams};
             auto [offset, count] = reporter_energy_offsets_counts[i];
             this_info.m_energies = reporter_energies.view(offset, count);
@@ -235,6 +262,36 @@ void ABDLineSearchReporter::Impl::reduce_energy(LineSearcher::ComputeEnergyInfo&
     CUDA_TOOL_CHECK(cudaGetLastError());
 }
 
+void ABDLineSearchReporter::Impl::report_energy_terms(LineSearcher::EnergyTermInfo& info)
+{
+    int n = (int)abd().abd_body_count;
+    if(n > 0)
+    {
+        state_energies.resize_discard(2 * n);
+        auto k = abd_line_search_reporter_state_energy_kernel;
+        k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
+            abd().body_id_to_is_fixed.cview(),
+            abd().body_id_to_abd_mass.cview(),
+            abd().body_id_to_q.cview(),
+            abd().body_id_to_q_v.cview(),
+            abd().body_id_to_abd_gravity.cview(),
+            state_energies.view(0, n),
+            state_energies.view(n, n),
+            n);
+        CUDA_TOOL_CHECK(cudaGetLastError());
+        info.add(&core::SceneEnergy::kinetic, state_energies.view(0, n));
+        info.add(&core::SceneEnergy::gravity, state_energies.view(n, n));
+    }
+
+    compute_energy(info.compute_info());
+    info.add_scaled(&core::SceneEnergy::elastic, body_id_to_shape_energy.view());
+    for(auto&& [i, R] : enumerate(reporters.view()))
+    {
+        auto [offset, count] = reporter_energy_offsets_counts[i];
+        info.add_scaled(R->energy_term(), reporter_energies.view(offset, count));
+    }
+}
+
 void ABDLineSearchReporter::do_init(LineSearchReporter::InitInfo& info)
 {
     m_impl.init(info);
@@ -258,6 +315,11 @@ void ABDLineSearchReporter::do_compute_energy(LineSearcher::ComputeEnergyInfo& i
 void ABDLineSearchReporter::do_reduce_energy(LineSearcher::ComputeEnergyInfo& info)
 {
     m_impl.reduce_energy(info);
+}
+
+void ABDLineSearchReporter::do_report_energy_terms(LineSearcher::EnergyTermInfo& info)
+{
+    m_impl.report_energy_terms(info);
 }
 
 void ABDLineSearchReporter::add_reporter(ABDLineSearchSubreporter* reporter)

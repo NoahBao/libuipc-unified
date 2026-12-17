@@ -26,6 +26,7 @@
 #include <line_search/line_search_reporter.h>
 #include <dytopo_effect_system/global_dytopo_effect_manager.h>
 #include <dytopo_effect_system/dytopo_effect_reporter.h>
+#include <collision_detection/global_trajectory_filter.h>
 
 namespace uipc::backend::cuda
 {
@@ -44,6 +45,7 @@ class DyTopoEffectLineSearchReporter final : public LineSearchReporter
         bool prelaunch_energy(cuda_tool::SideStreams* side_streams, cudaEvent_t filtered);
 
         SimSystemSlot<GlobalDyTopoEffectManager> global_dytopo_effect_manager;
+        SimSystemSlot<GlobalTrajectoryFilter>    global_trajectory_filter;
 
         cuda_tool::DeviceBuffer<Float> energies;
         Float                          reserve_ratio = 1.5;
@@ -80,6 +82,7 @@ class DyTopoEffectLineSearchReporter final : public LineSearchReporter
     virtual void do_compute_energy(LineSearcher::ComputeEnergyInfo& info) override;
     virtual bool do_prelaunch_energy(LineSearcher::ComputeEnergyInfo& info) override;
     virtual void do_reduce_energy(LineSearcher::ComputeEnergyInfo& info) override;
+    virtual void do_report_energy_terms(LineSearcher::EnergyTermInfo& info) override;
 
     Impl m_impl;
 };

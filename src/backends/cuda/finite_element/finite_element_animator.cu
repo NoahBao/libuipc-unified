@@ -209,7 +209,7 @@ auto FiniteElementAnimator::FilteredInfo::anim_geo_infos() const -> span<const A
 
 Float FiniteElementAnimator::BaseInfo::substep_ratio() const noexcept
 {
-    return m_impl->global_animator->substep_ratio();
+    return m_impl->global_animator->aim_ratio();
 }
 
 cuda_tool::CBufferView<Vector3> FiniteElementAnimator::BaseInfo::xs() const noexcept
@@ -329,6 +329,11 @@ class FiniteElementAnimatorLineSearchSubreporter final : public FEMLineSearchSub
     }
 
     virtual void do_init(InitInfo& info) override {}
+
+    virtual LineSearcher::EnergyTermInfo::Term do_energy_term() const noexcept override
+    {
+        return &core::SceneEnergy::constraint;
+    }
 
     virtual void do_report_extent(ReportExtentInfo& info) override
     {

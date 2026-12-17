@@ -1,5 +1,5 @@
 #include <sim_system.h>
-#include <time_integrator/bdf2_flag.h>
+#include <time_integrator/higher_order_flag.h>
 #include <affine_body/affine_body_state_accessor_feature.h>
 #include <affine_body/affine_body_dynamics.h>
 #include <affine_body/affine_body_vertex_reporter.h>
@@ -26,7 +26,7 @@ class AffineBodyStateAccessor final : public SimSystem
             affine_body_vertex_reporter,
             global_joint_dof_manager,
             find<GlobalAdjointMethodReplayer>(),
-            find<BDF2Flag>());
+            find<HigherOrderFlag>());
 
         auto feature = std::make_shared<core::AffineBodyStateAccessorFeature>(overrider);
         features().insert(feature);

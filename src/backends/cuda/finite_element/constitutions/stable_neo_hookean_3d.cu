@@ -31,6 +31,7 @@
 #include <finite_element/constitutions/stable_neo_hookean_3d_function.h>
 #include <finite_element/fem_utils.h>
 #include <kernel_cout.h>
+#include <cuda_tool/cub.h>
 #include <cuda_tool/cuda_tool.h>
 #include <Eigen/Dense>
 #include <utils/matrix_assembler.h>
@@ -79,6 +80,21 @@ namespace
         SNH::E(E, mu, lambda, F);
         E *= dt * dt * volumes(I);
         energies(I) = E;
+    }
+
+    __global__ void StableNeoHookean3D_rest_energy_kernel(
+        cuda_tool::CBufferView<Float> mus,
+        cuda_tool::CBufferView<Float> lambdas,
+        cuda_tool::CBufferView<Float> volumes,
+        cuda_tool::BufferView<Float>  energies,
+        int                           n)
+    {
+        int I = blockIdx.x * blockDim.x + threadIdx.x;
+        if(I >= n)
+            return;
+        Float E;
+        SNH::E(E, mus(I), lambdas(I), Matrix3x3::Identity().eval());
+        energies(I) = E * volumes(I);
     }
 
     // Gradient and Hessian of one tetrahedron. Direct: the gradient is added
@@ -354,12 +370,17 @@ class StableNeoHookean3D final : public FEM3DConstitution
     vector<Float> h_mus;
     vector<Float> h_lambdas;
 
+    SimSystemSlot<FiniteElementMethod> finite_element_method;
+
     cuda_tool::DeviceBuffer<Float> mus;
     cuda_tool::DeviceBuffer<Float> lambdas;
 
     virtual U64 get_uid() const noexcept override { return ConstitutionUID; }
 
-    virtual void do_build(BuildInfo& info) override {}
+    virtual void do_build(BuildInfo& info) override
+    {
+        finite_element_method = require<FiniteElementMethod>();
+    }
 
     virtual void do_report_extent(ReportExtentInfo& info) override
     {
@@ -427,6 +448,25 @@ class StableNeoHookean3D final : public FEM3DConstitution
                 n);
             CUDA_TOOL_CHECK(cudaGetLastError());
         }
+    }
+
+    virtual Float do_rest_energy() override
+    {
+        int n = (int)mus.size();
+        if(n == 0)
+            return 0.0;
+        auto& info = constitution_info();
+        auto  volumes =
+            finite_element_method->rest_volumes().subview(info.primitive_offset,
+                                                          info.primitive_count);
+        cuda_tool::DeviceBuffer<Float> energies(n);
+        cuda_tool::DeviceVar<Float>    sum;
+        auto k = StableNeoHookean3D_rest_energy_kernel;
+        k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
+            mus.cview(), lambdas.cview(), volumes, energies.view(), n);
+        CUDA_TOOL_CHECK(cudaGetLastError());
+        cuda_tool::DeviceReduce().Sum(energies.data(), sum.data(), n);
+        return sum;
     }
 
     virtual void do_compute_gradient_hessian(ComputeGradientHessianInfo& info) override

@@ -841,7 +841,18 @@ class ExternalArticulationConstraint final : public InterAffineBodyConstraint
         auto scene     = world().scene();
         auto geo_slots = scene.geometries();
 
-        auto art_count = info.anim_inter_geo_infos().size();
+        auto       art_count = info.anim_inter_geo_infos().size();
+        const auto integrator =
+            scene.config().find<std::string>("integrator/type")->view()[0];
+        if(art_count > 0 && integrator != "bdf1" && integrator != "bdf2")
+        {
+            throw SimEngineException(
+                fmt::format("ExternalArticulationConstraint does not support integrator/type = \"{}\": "
+                            "its joint prediction and update assume one solve over the whole step. "
+                            "Use \"bdf1\" or \"bdf2\".",
+                            integrator));
+        }
+
         if(art_count > 0 && m_diff_sim_manager)
         {
             throw SimEngineException(

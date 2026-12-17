@@ -5,7 +5,7 @@
 #include <finite_element/finite_element_vertex_reporter.h>
 #include <uipc/builtin/attribute_name.h>
 #include <diff_sim/global_adjoint_method_replayer.h>
-#include <time_integrator/bdf2_flag.h>
+#include <time_integrator/higher_order_flag.h>
 
 namespace uipc::backend::cuda
 {
@@ -33,11 +33,11 @@ FiniteElementStateAccessorFeatureOverrider::FiniteElementStateAccessorFeatureOve
     FiniteElementMethod&         fem,
     FiniteElementVertexReporter& vertex_reporter,
     GlobalAdjointMethodReplayer* replayer,
-    BDF2Flag*                    bdf2)
+    HigherOrderFlag*             higher_order)
     : m_fem{fem}
     , m_vertex_reporter{vertex_reporter}
     , m_replayer{replayer}
-    , m_bdf2{bdf2}
+    , m_higher_order{higher_order}
 {
 }
 
@@ -81,8 +81,8 @@ void FiniteElementStateAccessorFeatureOverrider::do_copy_from(const geometry::Si
     {
         if(m_replayer)
             m_replayer->invalidate();
-        if(m_bdf2)
-            m_bdf2->restart_after_state_write();
+        if(m_higher_order)
+            m_higher_order->restart_after_state_write();
         m_vertex_reporter.request_attribute_update();
     }
 }

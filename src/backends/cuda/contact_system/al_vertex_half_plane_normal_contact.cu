@@ -144,8 +144,9 @@ void ALVertexHalfPlaneNormalContact::Impl::do_assemble(GlobalContactManager::Gra
     if(!active_set->is_enabled())
         return;
 
-    auto                        PH_size = active_set->PHs().size();
-    auto                        PH_grad = info.gradients().subview(0, PH_size);
+    auto PH_size = active_set->PHs().size();
+    auto PH_grad = info.gradients().subview(0, PH_size);
+    gradients    = PH_grad;
     TripletMatrixView<Float, 3> PH_hess{};
     if(!info.gradient_only())
         PH_hess = info.hessians().subview(0, PH_size);
@@ -182,6 +183,11 @@ void ALVertexHalfPlaneNormalContact::do_compute_energy(GlobalContactManager::Ene
 void ALVertexHalfPlaneNormalContact::do_assemble(GlobalContactManager::GradientHessianInfo& info)
 {
     m_impl.do_assemble(info);
+}
+
+void ALVertexHalfPlaneNormalContact::do_report_contact_rows(ContactRowInfo& info)
+{
+    info.half_plane(m_impl.gradients, m_impl.global_active_set_manager->PH_idx(), false);
 }
 
 REGISTER_SIM_SYSTEM(ALVertexHalfPlaneNormalContact);

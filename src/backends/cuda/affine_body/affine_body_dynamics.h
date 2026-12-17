@@ -566,6 +566,7 @@ class AffineBodyDynamics : public SimSystem
 
     friend class AffineBodyKineticDiffParmReporter;
     friend class ABDTimeIntegrator;
+    friend class ContactVelocityFilter;
     friend class AffineBodyStateAccessorFeatureOverrider;
     friend class AffineBodyExternalForceManager;
 

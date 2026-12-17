@@ -23,6 +23,11 @@ void ABDLineSearchSubreporter::report_extent(ReportExtentInfo& info)
     do_report_extent(info);
 }
 
+LineSearcher::EnergyTermInfo::Term ABDLineSearchSubreporter::energy_term() const noexcept
+{
+    return do_energy_term();
+}
+
 void ABDLineSearchSubreporter::compute_energy(ComputeEnergyInfo& info)
 {
     do_compute_energy(info);

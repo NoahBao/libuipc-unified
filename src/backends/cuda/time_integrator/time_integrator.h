@@ -27,6 +27,7 @@ class TimeIntegrator : public SimSystem
     virtual void do_build(BuildInfo& info)                 = 0;
     virtual void do_predict_dof(PredictDofInfo& info)      = 0;
     virtual void do_update_state(UpdateVelocityInfo& info) = 0;
+    virtual void do_correct_history(UpdateVelocityInfo&) {}
 
   private:
     friend class TimeIntegratorManager;
@@ -34,5 +35,6 @@ class TimeIntegrator : public SimSystem
     void init();
     void predict_dof(PredictDofInfo&);
     void update_state(UpdateVelocityInfo&);
+    void correct_history(UpdateVelocityInfo&);
 };
 }  // namespace uipc::backend::cuda

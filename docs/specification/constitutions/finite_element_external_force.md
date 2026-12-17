@@ -32,7 +32,7 @@ $$
 
 where $\mathbf{x}_i^t$ is the position of vertex $i$ at time $t$, $\mathbf{v}_i^t$ is the velocity at time $t$, $\Delta t$ is the time step size, and $\mathbf{g}$ is the gravitational acceleration.
 
-When `bdf2` is used, the external acceleration $\mathbf{a}_{ext,i}$ is combined with gravity before being passed to the BDF2 predictor:
+With any other `integrator/type`, the external acceleration $\mathbf{a}_{ext,i}$ is combined with gravity before being passed to the predictor of each stage:
 
 $$
 \mathbf{g}_{\text{eff},i} = \mathbf{g} + \mathbf{a}_{ext,i}

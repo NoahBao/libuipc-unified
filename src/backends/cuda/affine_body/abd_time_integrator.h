@@ -92,6 +92,8 @@ class ABDTimeIntegrator : public TimeIntegrator
 
         auto dt() const noexcept { return base_info->dt(); }
 
+        const auto& scheme() const noexcept { return base_info->scheme(); }
+
         auto q_tildes() const noexcept
         {
             return m_impl->affine_body_dynamics->m_impl.body_id_to_q_tilde.view();
@@ -117,6 +119,8 @@ class ABDTimeIntegrator : public TimeIntegrator
 
         auto dt() const noexcept { return base_info->dt(); }
 
+        const auto& scheme() const noexcept { return base_info->scheme(); }
+
         auto q_vs() const noexcept
         {
             return m_impl->affine_body_dynamics->m_impl.body_id_to_q_v.view();
@@ -133,6 +137,7 @@ class ABDTimeIntegrator : public TimeIntegrator
     virtual void do_init(InitInfo& info)                   = 0;
     virtual void do_predict_dof(PredictDofInfo& info)      = 0;
     virtual void do_update_state(UpdateVelocityInfo& info) = 0;
+    virtual void do_correct_history(UpdateVelocityInfo&) {}
 
   private:
     void do_build(TimeIntegrator::BuildInfo& info) override;
@@ -140,6 +145,7 @@ class ABDTimeIntegrator : public TimeIntegrator
     void do_init(TimeIntegrator::InitInfo& info) override;
     void do_predict_dof(TimeIntegrator::PredictDofInfo& info) override;
     void do_update_state(TimeIntegrator::UpdateVelocityInfo& info) override;
+    void do_correct_history(TimeIntegrator::UpdateVelocityInfo& info) override;
 
     Impl m_impl;
 };

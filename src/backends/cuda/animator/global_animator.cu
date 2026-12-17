@@ -25,6 +25,7 @@
 
 #include <animator/global_animator.h>
 #include <animator/animator.h>
+#include <time_integrator/time_integrator_manager.h>
 #include <uipc/builtin/constitution_type.h>
 #include <sim_engine.h>
 
@@ -56,11 +57,19 @@ namespace uipc::backend::cuda
 {
 REGISTER_SIM_SYSTEM(GlobalAnimator);
 
-void GlobalAnimator::do_build() {}
+void GlobalAnimator::do_build()
+{
+    m_time_integrator_manager = require<TimeIntegratorManager>();
+}
 
 Float GlobalAnimator::substep_ratio() noexcept
 {
     return m_substep_ratio;
+}
+
+Float GlobalAnimator::aim_ratio() noexcept
+{
+    return m_substep_ratio * m_time_integrator_manager->scheme().stage_fraction();
 }
 
 SizeT GlobalAnimator::energy_extent_generation() const noexcept

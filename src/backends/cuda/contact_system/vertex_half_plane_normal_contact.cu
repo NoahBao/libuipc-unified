@@ -101,6 +101,11 @@ void VertexHalfPlaneNormalContact::do_assemble(GlobalContactManager::GradientHes
     do_assemble(this_info);
 }
 
+void VertexHalfPlaneNormalContact::do_report_contact_rows(ContactRowInfo& info)
+{
+    info.half_plane(gradients(), PHs(), false);
+}
+
 cuda_tool::CBuffer2DView<ContactCoeff> VertexHalfPlaneNormalContact::BaseInfo::contact_tabular() const
 {
     return m_impl->global_contact_manager->contact_tabular();

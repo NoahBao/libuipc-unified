@@ -13,6 +13,7 @@ namespace uipc::backend::cuda
 class ActiveSetReporter;
 class ALStiffnessEstimator;
 class GlobalVertexManager;
+class TimeIntegratorManager;
 
 class GlobalActiveSetManager final : public SimSystem
 {
@@ -40,6 +41,10 @@ class GlobalActiveSetManager final : public SimSystem
         StiffnessEstimateInfo(Impl* impl) noexcept;
         cuda_tool::BufferView<Float> mu_vertices(SizeT offset, SizeT count) const noexcept;
         Float dt() const noexcept;
+        // Factor of the inertia against the h^2-scaled potentials. The
+        // penalty follows it, so it stays the same multiple of the inertia
+        // for every time integrator.
+        Float kinetic_scale() const noexcept;
 
       private:
         friend class GlobalActiveSetManager;
@@ -57,6 +62,8 @@ class GlobalActiveSetManager final : public SimSystem
         SimSystemSlot<SimplexTrajectoryFilter> simplex_trajectory_filter;
         SimSystemSlot<VertexHalfPlaneTrajectoryFilter> vertex_half_plane_trajectory_filter;
         SimSystemSlot<HalfPlane> half_plane;
+
+        SimSystemSlot<TimeIntegratorManager> time_integrator_manager;
 
         SimSystemSlotCollection<ActiveSetReporter>    active_set_reporters;
         SimSystemSlotCollection<ALStiffnessEstimator> stiffness_estimators;
@@ -142,6 +149,7 @@ class GlobalActiveSetManager final : public SimSystem
         void update_active_set();
         void linearize_constraints();
         void update_slack();
+        void apply_multiplier_forces();
         void update_lambda();
         void update_friction();
         void clear_friction_candidates();
@@ -155,6 +163,7 @@ class GlobalActiveSetManager final : public SimSystem
     };
 
     cuda_tool::CBufferView<int>      PHs() const;
+    cuda_tool::CBufferView<Vector2i> PH_idx() const;  // (vertex, half-plane)
     cuda_tool::CBufferView<Float>    PH_d0() const;
     cuda_tool::CBufferView<Vector3>  PH_d_grad() const;
     cuda_tool::CBufferView<Float>    PH_lambda() const;
@@ -207,6 +216,9 @@ class GlobalActiveSetManager final : public SimSystem
     void update_active_set();
     void linearize_constraints();
     void update_slack();
+    // Shift the linearized constraints so that the assembled contact gradient
+    // is the multiplier force -lambda * d_grad at the current positions.
+    void apply_multiplier_forces();
     void update_lambda();
     void update_friction();
     void clear_friction_candidates();

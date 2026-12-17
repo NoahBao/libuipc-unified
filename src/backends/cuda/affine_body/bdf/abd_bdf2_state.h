@@ -6,6 +6,9 @@
 namespace uipc::backend::cuda
 {
 class AffineBodyDynamics;
+// The history of the selected higher-order integrator. Besides the previous
+// state of BDF2 it stores the carried acceleration of Newmark in q_v_n_1s and
+// the first-stage solution of SDIRK2 (see StageScheme::known_state()).
 class ABDBDF2State final : public SimSystem
 {
   public:
@@ -44,8 +47,8 @@ class ABDBDF2State final : public SimSystem
     void do_apply_recover(RecoverInfo& info) override;
     void do_clear_recover(RecoverInfo& info) override;
 
-    friend class ABDBDF2Integrator;
-    friend class BDF2Flag;
+    friend class ABDHigherOrderIntegrator;
+    friend class HigherOrderFlag;
 
     cuda_tool::BufferView<Vector12> q_n_1s() { return m_impl.q_n_1s.view(); }
     cuda_tool::BufferView<Vector12> q_v_n_1s()

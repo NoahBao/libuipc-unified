@@ -1,5 +1,5 @@
 #include <sim_system.h>
-#include <time_integrator/bdf2_flag.h>
+#include <time_integrator/higher_order_flag.h>
 #include <finite_element/finite_element_state_accessor_feature.h>
 #include <finite_element/finite_element_method.h>
 #include <finite_element/finite_element_vertex_reporter.h>
@@ -23,7 +23,7 @@ class FiniteElementStateAccessor final : public SimSystem
             finite_element_method,
             finite_element_vertex_reporter,
             find<GlobalAdjointMethodReplayer>(),
-            find<BDF2Flag>());
+            find<HigherOrderFlag>());
         auto feature = std::make_shared<core::FiniteElementStateAccessorFeature>(overrider);
         features().insert(feature);
     }

@@ -27,4 +27,9 @@ void TimeIntegrator::update_state(UpdateVelocityInfo& info)
 {
     do_update_state(info);
 }
+
+void TimeIntegrator::correct_history(UpdateVelocityInfo& info)
+{
+    do_correct_history(info);
+}
 }  // namespace uipc::backend::cuda

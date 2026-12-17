@@ -27,4 +27,10 @@ void FEMTimeIntegrator::do_update_state(TimeIntegrator::UpdateVelocityInfo& info
     UpdateVelocityInfo this_info{&m_impl, &info};
     do_update_state(this_info);
 }
+
+void FEMTimeIntegrator::do_correct_history(TimeIntegrator::UpdateVelocityInfo& info)
+{
+    UpdateVelocityInfo this_info{&m_impl, &info};
+    do_correct_history(this_info);
+}
 }  // namespace uipc::backend::cuda

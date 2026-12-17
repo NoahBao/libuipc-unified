@@ -200,6 +200,11 @@ void SimplexNormalContact::do_assemble(GlobalContactManager::GradientHessianInfo
     do_assemble(this_info);
 }
 
+void SimplexNormalContact::do_report_contact_rows(ContactRowInfo& info)
+{
+    info.simplex(PT_gradients(), EE_gradients(), PE_gradients(), PP_gradients(), false);
+}
+
 cuda_tool::CBuffer2DView<ContactCoeff> SimplexNormalContact::BaseInfo::contact_tabular() const
 {
     return m_impl->global_contact_manager->contact_tabular();

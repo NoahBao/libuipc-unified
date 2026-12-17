@@ -29,8 +29,8 @@ and reads the final status of completed bake/render workers. MeshDoctor
 validates basic FEM meshes and reports unsupported constitutions explicitly.
 
 Solver follow-up after v0.0.30: AL checkpoints now include lagged contact
-history and reject missing history. BDF2 initial history uses prescribed
-velocity. Standard IPC counts completed iterations for its Newton floor,
+history and reject missing history. BDF2 and Newmark start with one BDF1
+step. Standard IPC counts completed iterations for its Newton floor,
 and strict IPC/AL errors reach the world status. Checkpoint payloads and
 publication of complete frames are checked. Explicit default-pair inserts
 honor the stiffness setting. Graph replay reports CUDA launch and sync errors.
@@ -575,6 +575,21 @@ assertions).
 | `tinygltf <3` | `src/core/xmake.lua` | xmake-repo v3 include layout decided / our includes updated |
 
 ## Open issues
+
+- **The contact velocity filter adds energy in jointed contact scenes
+  (2026-12-17).** Total energy gained in the rising frames of the first 200 of
+  the `wrecking_ball` example, from its `energy.csv` (initial total 18.6 MJ):
+
+  | Integrator | Filter on | Filter off |
+  | --- | --- | --- |
+  | `bdf1` | | 0 |
+  | `bdf2` | 0.82 MJ | 0.01 MJ |
+  | `sdirk2` | 1.13 MJ | 0.09 MJ |
+  | `newmark` | 92 MJ (diverges) | not run |
+
+  The cause in the filter is not known yet. Until it is, use
+  `integrator/velocity_filter/mode = "off"` for such scenes and compare the
+  energies.
 
 - **Published wheels through 0.0.27 need the CUDA 12 cuBLAS runtime; current
   source removes it**: package

@@ -195,6 +195,9 @@ class GlobalTrajectoryFilter final : public SimSystem
 
     void add_filter(TrajectoryFilter* filter);
     void require_discard_friction();
+    // Between frames, for an energy report: make the active set the one of
+    // the current positions, without an effect on the next frame.
+    void refresh_active_set();
 
   private:
     virtual void do_build() override final;

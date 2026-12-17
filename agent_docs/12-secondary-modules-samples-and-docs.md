@@ -18,6 +18,7 @@ features and may override a base feature implementation. Important families incl
 - contact-system inspection/control;
 - ABD and FEM state accessors;
 - distance diagnosis;
+- the energies of the current state by type (`EnergyReportFeature`);
 - differentiable-simulation features.
 
 Query with `find<T>()` and handle absence unless the feature is a hard requirement.

@@ -30,11 +30,13 @@
 #include <cuda_tool/copy_batch.h>
 #include <cuda_tool/graph.h>
 #include <line_search/step_batch.h>
+#include <uipc/core/energy_report_feature.h>
 
 namespace uipc::backend::cuda
 {
 class LineSearchReporter;
 class GlobalAnimator;
+class TimeIntegratorManager;
 
 class LineSearcher : public SimSystem
 {
@@ -104,7 +106,38 @@ class LineSearcher : public SimSystem
         cudaEvent_t               m_filtered     = nullptr;
     };
 
+    // Collects the physical energies by type (see report_energy_terms()).
+    class EnergyTermInfo
+    {
+      public:
+        using Term = Float core::SceneEnergy::*;
+
+        EnergyTermInfo(LineSearcher* impl, ComputeEnergyInfo& compute_info) noexcept;
+        // For the energy producers, on the default stream.
+        ComputeEnergyInfo& compute_info() const noexcept
+        {
+            return m_compute_info;
+        }
+        void add(Term term, Float energy) noexcept { m_energy.*term += energy; }
+        // Adds the sum of energies in joules.
+        void add(Term term, cuda_tool::CBufferView<Float> energies);
+        // Adds the sum of potentials scaled by dt^2, as the producers give them.
+        void add_scaled(Term term, cuda_tool::CBufferView<Float> potentials);
+        const core::SceneEnergy& energy() const noexcept { return m_energy; }
+
+      private:
+        Float                       sum(cuda_tool::CBufferView<Float> values);
+        ComputeEnergyInfo&          m_compute_info;
+        Float                       m_dt = 0.0;
+        cuda_tool::DeviceVar<Float> m_sum;
+        core::SceneEnergy           m_energy;
+    };
+
     void add_reporter(LineSearchReporter* reporter);
+
+    // The energies of the current state. Only between two frames: it reuses
+    // the buffers of the line search.
+    core::SceneEnergy report_energy_terms();
 
     SizeT max_iter() const noexcept;
     // line_search/cubic_refinement: refine a backtracked step once at the
@@ -153,7 +186,7 @@ class LineSearcher : public SimSystem
     // do not read the active contact set (ABD and FEM) on m_fixed_streams
     // and their reductions on m_fixed_streams[0], into the reporters'
     // energy slots. Their launches depend on the frame only through device
-    // memory: their by-value arguments are dt, the animation substep ratio
+    // memory: their by-value arguments are dt, the animation substep ratio, the kinetic scale
     // and the extents (element counts, energy ranges) of the producers,
     // whose only per-frame ones are the animator constraints' energy
     // counts, and their buffers keep their device memory while no device
@@ -168,6 +201,7 @@ class LineSearcher : public SimSystem
     {
         Float dt            = 0.0;
         Float substep_ratio = 0.0;
+        Float kinetic_scale = 0.0;  // StageScheme::kinetic_scale()
         SizeT extent_generation = ~0ull;  // GlobalAnimator::energy_extent_generation()
         std::uint64_t allocation_epoch = ~0ull;  // cuda_tool::device_allocation_epoch()
         bool operator==(const FixedKey&) const = default;
@@ -218,7 +252,8 @@ class LineSearcher : public SimSystem
     FixedKey                m_fixed_key;
     cudaEvent_t             m_fixed_done = nullptr;  // the fixed part completed
     bool                    m_has_fixed_energy = false;
-    SimSystemSlot<GlobalAnimator> m_global_animator;
+    SimSystemSlot<GlobalAnimator>        m_global_animator;
+    SimSystemSlot<TimeIntegratorManager> m_time_integrator_manager;
 
     cuda_tool::DeviceBuffer<Float>     m_device_energy_values;
     vector<Float>                      m_energy_values;

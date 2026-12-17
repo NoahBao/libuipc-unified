@@ -8,7 +8,7 @@
 #include <utils/auto_device_buffer_utils.h>
 #include <cuda_tool/cuda_tool.h>
 #include <diff_sim/global_adjoint_method_replayer.h>
-#include <time_integrator/bdf2_flag.h>
+#include <time_integrator/higher_order_flag.h>
 
 namespace uipc::backend::cuda
 {
@@ -70,12 +70,12 @@ AffineBodyStateAccessorFeatureOverrider::AffineBodyStateAccessorFeatureOverrider
     AffineBodyVertexReporter&    vertex_reporter,
     GlobalJointDofManager&       joint_dof_manager,
     GlobalAdjointMethodReplayer* replayer,
-    BDF2Flag*                    bdf2)
+    HigherOrderFlag*             higher_order)
     : m_abd{abd}
     , m_vertex_reporter{vertex_reporter}
     , m_joint_dof_manager{joint_dof_manager}
     , m_replayer{replayer}
-    , m_bdf2{bdf2}
+    , m_higher_order{higher_order}
 {
 }
 
@@ -121,8 +121,8 @@ void AffineBodyStateAccessorFeatureOverrider::do_copy_from(const geometry::Simpl
     {
         if(m_replayer)
             m_replayer->invalidate();
-        if(m_bdf2)
-            m_bdf2->restart_after_state_write();
+        if(m_higher_order)
+            m_higher_order->restart_after_state_write();
         m_vertex_reporter.request_attribute_update();
     }
     // re-sync persistent per-joint DOF state (e.g. revolute current_angles)

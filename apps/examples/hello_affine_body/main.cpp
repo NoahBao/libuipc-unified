@@ -17,6 +17,7 @@ int main()
     auto  config      = Scene::default_config();
     config["gravity"] = Vector3{0, -9.8, 0};
     config["dt"]      = 0.01_s;
+    config["integrator"]["type"] = "sdirk2";   // "bdf1", "bdf2", "newmark" or "sdirk2"
 
     Scene scene{config};
     {
@@ -82,6 +83,8 @@ int main()
     auto this_output_path = AssetDir::output_path(UIPC_RELATIVE_SOURCE_FILE);
 
     sio.write_surface(fmt::format("{}scene_surface{}.obj", this_output_path, 0));
+    EnergyRecorder energy{world, scene, fmt::format("{}energy.csv", this_output_path)};
+    energy.record();  // initial state
 
     for(int i = 1; i < 50; i++)
     {
@@ -89,5 +92,6 @@ int main()
         world.sync();
         world.retrieve();
         sio.write_surface(fmt::format("{}scene_surface{}.obj", this_output_path, i));
+        energy.record();
     }
 }

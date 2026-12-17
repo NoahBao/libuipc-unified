@@ -172,6 +172,7 @@ class GlobalContactManager final : public SimSystem
     friend class GlobalTrajectoryFilter;
     friend class ContactExporterManager;
     friend class GlobalDiffContactManager;
+    friend class ContactVelocityFilter;
 
     void init();
 

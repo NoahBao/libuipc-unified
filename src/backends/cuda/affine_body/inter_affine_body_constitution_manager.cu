@@ -412,6 +412,11 @@ class InterAffineBodyConstitutionLineSearchSubreporter final : public ABDLineSea
 
     virtual void do_init(InitInfo& info) override {}
 
+    virtual LineSearcher::EnergyTermInfo::Term do_energy_term() const noexcept override
+    {
+        return &core::SceneEnergy::joint;
+    }
+
     virtual void do_report_extent(ReportExtentInfo& info) override
     {
         manager->m_impl.report_energy_extent(info);

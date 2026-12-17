@@ -106,6 +106,60 @@ scene layout and simulation settings, then call `world.recover(frame)` or
 `world.recover()` for the latest saved frame in that workspace. Check the
 return value before advancing.
 
+## Record the energies of a simulation
+
+`EnergyRecorder` writes one CSV row per frame, from the initial state on.
+Create it after `world.init(scene)`, for example next to the exported surfaces.
+
+=== "C++"
+
+    ```cpp
+    world.init(scene);
+    EnergyRecorder energy{world, scene, "output/energy.csv"};
+    energy.record();  // initial state
+    while(world.frame() < 100)
+    {
+        world.advance();
+        energy.record();
+    }
+    ```
+
+=== "Python"
+
+    ```python
+    from uipc.core import EnergyRecorder
+
+    world.init(scene)
+    energy = EnergyRecorder(world, scene, 'output/energy.csv')
+    energy.record()  # initial state
+    while world.frame() < 100:
+        world.advance()
+        energy.record()
+    ```
+
+| Column | Energy |
+| --- | --- |
+| `frame`, `time` | Frame number and simulated time |
+| `kinetic` | $\frac{1}{2} v^T M v$ of all affine bodies and finite element vertices |
+| `gravity` | $-m\, g \cdot x$, zero at the world origin |
+| `elastic` | Strain and bending energy. For affine bodies it is the shape energy that keeps them nearly rigid. |
+| `joint` | Joints between affine bodies, including their limits |
+| `constraint` | Animated constraints: soft position, soft transform, driving joints |
+| `stitch` | Soft stitches between geometries |
+| `contact` | IPC contact barrier |
+| `total` | Sum of the columns `kinetic` to `contact` |
+| `friction` | Friction potential of the last step, close to the energy that friction dissipated in it. It is not stored, so `total` leaves it out. |
+
+The energies are in joules for a scene in SI units. Fixed bodies and vertices
+do not count. The work of external forces is not recorded, so `total` changes
+when they act. The external articulation constraint reports its inertial
+coupling term in `constraint`, which is not a stored energy. AL-IPC enforces
+contact with multipliers that store no energy: its `contact` and `friction`
+are zero.
+
+Recording does not change the simulation. To read the same values in code, use
+`world.features().find<EnergyReportFeature>()->energy()`.
+
 ## Choose topology, constitution, and constraints together
 
 | Intended behavior | Geometry | Primary constitution | Fixed-state attribute |

@@ -79,6 +79,11 @@ void LineSearchReporter::reduce_energy(LineSearcher::ComputeEnergyInfo& info)
     do_reduce_energy(info);
 }
 
+void LineSearchReporter::report_energy_terms(LineSearcher::EnergyTermInfo& info)
+{
+    do_report_energy_terms(info);
+}
+
 bool LineSearchReporter::reads_active_set() const noexcept
 {
     return do_reads_active_set();

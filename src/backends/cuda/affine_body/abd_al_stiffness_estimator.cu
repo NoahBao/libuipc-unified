@@ -39,7 +39,7 @@ void ABDALStiffnessEstimator::Impl::estimate_mu(EstimateInfo& info)
             info.mu_vertices(vertex_reporter->vertex_offset(), vertex_reporter->vertex_count()),
             affine_body_dynamics->v2b().cview(),
             affine_body_dynamics->body_masses().cview(),
-            mu_scale_abd,
+            mu_scale_abd * info.kinetic_scale(),
             info.dt(),
             n);
         CUDA_TOOL_CHECK(cudaGetLastError());

@@ -29,6 +29,7 @@
 #include <uipc/common/zip.h>
 #include <line_search/line_search_reporter.h>
 #include <animator/global_animator.h>
+#include <time_integrator/time_integrator_manager.h>
 #include <sim_engine.h>
 #include <uipc/common/timer.h>
 #include <cuda_tool/cub.h>
@@ -50,7 +51,8 @@ LineSearcher::~LineSearcher()
 void LineSearcher::do_build()
 {
     // The animation substep ratio enters animator energies by value.
-    m_global_animator = find<GlobalAnimator>();
+    m_global_animator         = find<GlobalAnimator>();
+    m_time_integrator_manager = require<TimeIntegratorManager>();
 }
 
 void LineSearcher::init()
@@ -148,7 +150,8 @@ LineSearcher::FixedKey LineSearcher::fixed_key()
 {
     FixedKey key;
     key.dt = m_dt_attr->view()[0];
-    key.substep_ratio = m_global_animator ? m_global_animator->substep_ratio() : 1.0;
+    key.substep_ratio = m_global_animator ? m_global_animator->aim_ratio() : 1.0;
+    key.kinetic_scale = m_time_integrator_manager->scheme().kinetic_scale();
     key.extent_generation =
         m_global_animator ? m_global_animator->energy_extent_generation() : 0;
     key.allocation_epoch = cuda_tool::device_allocation_epoch();
@@ -498,6 +501,41 @@ cudaEvent_t LineSearcher::ComputeEnergyInfo::filtered() noexcept
 bool LineSearcher::ComputeEnergyInfo::prelaunched() noexcept
 {
     return m_prelaunched;
+}
+
+LineSearcher::EnergyTermInfo::EnergyTermInfo(LineSearcher* impl,
+                                             ComputeEnergyInfo& compute_info) noexcept
+    : m_compute_info(compute_info)
+    , m_dt(impl->m_dt_attr->view()[0])
+{
+}
+
+Float LineSearcher::EnergyTermInfo::sum(cuda_tool::CBufferView<Float> values)
+{
+    cuda_tool::DeviceReduce().Sum(
+        values.data(), m_sum.data(), static_cast<int>(values.size()));
+    return m_sum;
+}
+
+void LineSearcher::EnergyTermInfo::add(Term term, cuda_tool::CBufferView<Float> energies)
+{
+    m_energy.*term += sum(energies);
+}
+
+void LineSearcher::EnergyTermInfo::add_scaled(Term term, cuda_tool::CBufferView<Float> potentials)
+{
+    m_energy.*term += sum(potentials) / (m_dt * m_dt);
+}
+
+core::SceneEnergy LineSearcher::report_energy_terms()
+{
+    engine().activate_device();
+    ComputeEnergyInfo compute_info{
+        this, cuda_tool::VarView<Float>{m_device_energy_values.data()}};
+    EnergyTermInfo info{this, compute_info};
+    for(auto&& R : m_reporters.view())
+        R->report_energy_terms(info);
+    return info.energy();
 }
 
 SizeT LineSearcher::max_iter() const noexcept

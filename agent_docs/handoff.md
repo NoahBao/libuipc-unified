@@ -4,6 +4,20 @@
 > and both Python packages. The most recent published wheel is 1.0.1.
 > Local builds and reruns of that wheel do not verify a new release batch.
 
+> **Energy report (2026-12-17).** `EnergyRecorder` writes `energy.csv` beside
+> the surfaces of the `wrecking_ball` and `hello_affine_body` examples, one row
+> per frame from the initial state on. A new energy producer must name its
+> `core::SceneEnergy` term. Run `uipc_test_sim_case "96_*"` after changing one.
+> See [the design](05-cuda-backend.md#line-search-energy-aggregation).
+
+> **Time integrators (2026-12-16).** `integrator/type` selects BDF1, BDF2,
+> Newmark or SDIRK2 in both pipelines. All but BDF1 run the contact velocity
+> filter by default, which changes `bdf2` scenes: contacts no longer rebound
+> unless `integrator/velocity_filter/restitution` is positive, and the first
+> step is BDF1. Run `uipc_test_sim_case "95_*"` after changing an integrator, a
+> contact reporter or the AL multiplier update. See
+> [the design](05-cuda-backend.md#time-integrators-and-the-contact-velocity-filter).
+
 > **CUDA launches (2026-12-16).** Check the launch before any branch marks
 > the result available. Run `python -m unittest scripts.tests.test_cuda_launches`
 > and verify the release binaries on the GPU. A launch check cannot detect

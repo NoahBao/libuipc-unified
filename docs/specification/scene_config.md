@@ -144,18 +144,64 @@ appropriate geometry instead.
 | --- | --- | --- | --- | --- |
 | `dt` | float, s | `0.01` | finite, `> 0` | Time represented by one call to `world.advance()`. |
 | `gravity` | Vector3, m/s² | `[0, -9.8, 0]` | finite components | Global acceleration applied to dynamic bodies and FEM vertices. |
-| `integrator/type` | string | `"bdf1"` | `"bdf1"`, `"bdf2"` | Backward differentiation formula used for time integration. Start with BDF1; BDF2 changes numerical damping and transient response. |
+| `integrator/type` | string | `"bdf1"` | `"bdf1"`, `"bdf2"`, `"newmark"`, `"sdirk2"` | Time integrator, see below. Start with BDF1; the others are second-order accurate in smooth motion and damp it less. |
+| `integrator/velocity_filter/mode` | string | `"auto"` | `"auto"`, `"on"`, `"off"` | Contact velocity filter, see below. `"auto"` enables it for every integrator but BDF1, and for BDF1 when the restitution is positive. |
+| `integrator/velocity_filter/restitution` | float | `0` | `[0, 1]` | Coefficient of restitution of all contacts. Used only while the filter is enabled. |
+| `integrator/velocity_filter/sweeps` | integer | `16` | `>= 1` | Parallel sweeps of the filter over all contacts per frame. Stacks and large impacts converge better with more sweeps. |
 | `cfl/enable` | flag | `0` | `0`, `1` | Enables the contact-system CFL step filter. This is an advanced/experimental high-speed-contact control; leave it off unless a scene has been diagnosed to need it. |
 
-BDF2 uses a constant time step. At startup the FEM and ABD integrators
-extrapolate the previous dynamic position from the initial velocity
-(`x[-1] = x[0] - dt * v[0]`, or the equivalent affine coordinates).
-This preserves uniform free motion from the first frame. Checkpoint recovery
-uses the saved position and velocity history.
+Every integrator solves the same kind of position problem,
+`M (x - x_tilde) / tau^2 = f(x)`, with `x_tilde = x_bar + tau * v_bar` and
+`v = (x - x_bar) / tau`. They differ in the known state and the effective
+step (`a` is the external acceleration, `xi = 1 - 1/sqrt(2)`):
+
+| Type | `x_bar` | `v_bar` | `tau` |
+| --- | --- | --- | --- |
+| `bdf1` | `x[n]` | `v[n] + tau a` | `dt` |
+| `bdf2` | `(4 x[n] - x[n-1]) / 3` | `(4 v[n] - v[n-1]) / 3 + tau a` | `2 dt / 3` |
+| `newmark` | `x[n] + tau v[n]` | `v[n] + tau (a[n] + a)` | `dt / 2` |
+| `sdirk2`, stage 1 | `x[n]` | `v[n] + tau a` | `xi dt` |
+| `sdirk2`, stage 2 | `x1 + (1 - 2 xi) dt v1` | `(2 - 1/xi) v[n] + (1/xi - 1) v1 + tau a` | `xi dt` |
+
+- `sdirk2` solves two position problems per frame, so a frame costs about
+  twice as much. Newton and line-search counts in the frame statistics are the
+  sums over both. `newton/max_iter` limits each of them.
+- `newmark` is the average-acceleration method. It does not damp smooth motion,
+  so stiff materials can keep ringing. Prefer `bdf2` or `sdirk2` for them.
+- `bdf2` and `newmark` take one BDF1 step when they have no history: in the
+  first frame and after an external state write. They require a constant `dt`
+  otherwise. Checkpoint recovery uses the saved history.
+- Differentiable simulation requires `bdf1` without the velocity filter.
+  `ExternalArticulationConstraint` supports `bdf1` and `bdf2` only.
+
 The affine predictor adds the acceleration from applied body forces to gravity.
 For a FEM vertex with a world-axis `fixed_dofs` mask, locked components of
 the predicted position stay at their current values and have zero step-end
-velocity. Free components use the ordinary BDF2 update, including at startup.
+velocity. Free components use the ordinary update of the integrator.
+
+### Contact velocity filter
+
+The position solve decides where bodies stop, but the velocity that a
+higher-order integrator derives from those positions contains the contact
+impulse in a form that depends on the integrator. The filter runs after the
+last solve of a frame, at fixed positions. It
+
+1. sets the normal relative velocity of every loaded contact to the value for
+   `restitution`, without letting a contact pull,
+2. limits the friction impulse of the frame by Coulomb's law with the
+   coefficient of the contact tabular, and
+3. removes the velocity jump of the contact from the history that the next
+   step extrapolates.
+
+It works with the `ipc` and `al-ipc` contact constitutions. With `al-ipc`,
+keep `contact/d_hat` small against the distance a body moves per frame: the
+solver restores a gap of `d_hat` within one solve, and the shorter effective
+step of the higher-order integrators turns that into a larger exit speed. Its
+friction is also less accurate than that of `ipc`. Affine bodies
+answer an impulse with their rigid motion. Joints and other constraints are not
+part of the filter, so an impact on a jointed body reaches the other bodies of
+the joint through the position solve of the next frame. With `"off"`, a higher-order
+integrator rebounds from contacts by an amount that depends on `dt`.
 
 ## Newton solve
 

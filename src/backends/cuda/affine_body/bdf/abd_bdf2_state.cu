@@ -1,4 +1,4 @@
-#include <time_integrator/bdf2_flag.h>
+#include <time_integrator/higher_order_flag.h>
 #include <affine_body/bdf/abd_bdf2_state.h>
 #include <affine_body/affine_body_dynamics.h>
 
@@ -10,10 +10,10 @@ void ABDBDF2State::do_build()
 {
     // just require the affine body dynamics
     m_owner = &require<AffineBodyDynamics>();
-    if(auto* bdf2 = find<BDF2Flag>())
+    if(auto* higher_order = find<HigherOrderFlag>())
     {
-        m_active    = true;
-        bdf2->m_abd = this;
+        m_active            = true;
+        higher_order->m_abd = this;
     }
 }
 
@@ -63,7 +63,7 @@ bool ABDBDF2State::do_try_recover(RecoverInfo& info)
     if(!m_impl.try_recover(info))
         return false;
     // An external state write clears both histories. The same empty pair
-    // in a checkpoint requests the usual upstream BDF2 startup at its next step.
+    // in a checkpoint requests the usual startup step at its next step.
     const auto positions  = m_impl.dump_q_n_1s.view<Vector12>().size();
     const auto velocities = m_impl.dump_q_v_n_1s.view<Vector12>().size();
     if(positions == 0 && velocities == 0)

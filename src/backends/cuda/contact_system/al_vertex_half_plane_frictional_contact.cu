@@ -179,8 +179,9 @@ void ALVertexHalfPlaneFrictionalContact::Impl::do_assemble(GlobalContactManager:
     if(!active_set->is_enabled())
         return;
 
-    auto                        PH_size = active_set->PHs_friction().size();
-    auto                        PH_grad = info.gradients().subview(0, PH_size);
+    auto PH_size = active_set->PHs_friction().size();
+    auto PH_grad = info.gradients().subview(0, PH_size);
+    gradients    = PH_grad;
     TripletMatrixView<Float, 3> PH_hess{};
     if(!info.gradient_only())
         PH_hess = info.hessians().subview(0, PH_size);
@@ -219,6 +220,11 @@ void ALVertexHalfPlaneFrictionalContact::do_compute_energy(GlobalContactManager:
 void ALVertexHalfPlaneFrictionalContact::do_assemble(GlobalContactManager::GradientHessianInfo& info)
 {
     m_impl.do_assemble(info);
+}
+
+void ALVertexHalfPlaneFrictionalContact::do_report_contact_rows(ContactRowInfo& info)
+{
+    info.half_plane(m_impl.gradients, m_impl.global_active_set_manager->PHs_friction(), true);
 }
 
 REGISTER_SIM_SYSTEM(ALVertexHalfPlaneFrictionalContact);

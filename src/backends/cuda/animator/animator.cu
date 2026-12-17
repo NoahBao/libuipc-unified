@@ -39,7 +39,7 @@ void Animator::do_build()
 
 Float Animator::substep_ratio() const noexcept
 {
-    return m_global_animator->substep_ratio();
+    return m_global_animator->aim_ratio();
 }
 
 void Animator::init()

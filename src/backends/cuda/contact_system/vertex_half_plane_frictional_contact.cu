@@ -107,6 +107,11 @@ void VertexHalfPlaneFrictionalContact::do_assemble(GlobalContactManager::Gradien
     do_assemble(this_info);
 }
 
+void VertexHalfPlaneFrictionalContact::do_report_contact_rows(ContactRowInfo& info)
+{
+    info.half_plane(gradients(), PHs(), true);
+}
+
 cuda_tool::CBuffer2DView<ContactCoeff> VertexHalfPlaneFrictionalContact::BaseInfo::contact_tabular() const
 {
     return m_impl->global_contact_manager->contact_tabular();

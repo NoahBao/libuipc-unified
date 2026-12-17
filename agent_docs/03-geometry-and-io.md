@@ -59,6 +59,7 @@ The `builtin::` namespace centrally defines conventional attribute names, avoidi
 |---|---|
 | `SimplicialComplexIO` | Unified extension-based `read/write`: reads `.msh` (tet)/`.obj`/`.ply`/`.stl` (tri/line/point), writes `.obj`/`.msh`; the constructor accepts a `pre_transform` (Matrix4x4/Transform) to pre-transform the vertices being read |
 | `SceneIO` | `write_surface(path, scene)` exports the scene surface as `.obj`; `simplicial_surface(dim)` takes the surface of any dimension; scene serialization `load/save` (`.json`/`.bson`); incremental `commit/update`; `to_json/from_json` |
+| `EnergyRecorder` | `record()` appends the energies of the current state (`EnergyReportFeature`) to a CSV file, one row per frame |
 | `SpreadSheetIO` | Exports all attributes of a Geometry as JSON/CSV (one table per attribute), for debugging |
 | `UrdfIO` / `UrdfController` | Explicit header `uipc/io/urdf_io.h`; reads a URDF robot as an Object; the controller provides `move_root`, `rotate_to(joint, angle)`, and exposes revolute joints (ImplicitGeometrySlot) and links (SimplicialComplexSlot), `sync_visual_mesh` |
 | `AttributeIO` | Explicit header `uipc/io/attribute_io.h`; reads a single named attribute from a file into an `IAttributeSlot` |

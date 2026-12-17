@@ -30,6 +30,9 @@ ReboundResult run_drop_case(const std::string& output_path, const std::string& i
     config["dt"]                            = 0.01;
     config["gravity"]                       = Vector3{0, -9.8, 0};
     config["integrator"]["type"]            = integrator_type;
+    // Compare the rebound of the plain integrators: the filter of bdf2 would
+    // apply its restitution of zero.
+    config["integrator"]["velocity_filter"]["mode"] = "off";
     config["contact"]["enable"]             = true;
     config["contact"]["friction"]["enable"] = false;
     config["contact"]["constitution"]       = "ipc";

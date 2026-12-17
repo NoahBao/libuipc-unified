@@ -275,181 +275,185 @@ void SimEngine::advance_AL()
             // MUST step animation before predicting dof (following basic IPC pattern)
             // and before compute_adaptive_mu to ensure constraints report extents
             step_animation_and_external_forces();
-            m_time_integrator_manager->predict_dof();
-
-            // 3. Adaptive Parameter Calculation
-            // Now safe to call compute_adaptive_mu->diag_norm() after step_animation
-            compute_adaptive_mu();
-
-            // 4. Nonlinear-Newton Iteration
-            m_newton_tolerance_manager->pre_newton(m_current_frame);
-
-            // AL progress also applies without an active set. In that case
-            // each completed outer step is collision-free and has alpha = 1.
-            const Float toi_threshold =
-                m_global_active_set_manager ?
-                    m_global_active_set_manager->toi_threshold() :
-                    world()
-                        .scene()
-                        .config()
-                        .find<Float>("contact/al-ipc/toi_threshold")
-                        ->view()[0];
-            auto   newton_max_iter = m_newton_max_iter->view()[0];
-            auto   newton_min_iter = m_newton_min_iter->view()[0];
-            IndexT newton_iter     = 0;
-            for(; newton_iter < newton_max_iter; ++newton_iter)
+            // Each stage of the integrator is one position solve.
+            const IndexT stage_count = m_time_integrator_manager->scheme().stage_count();
+            IndexT converged_stages = 0;
+            for(IndexT stage = 0; stage < stage_count; ++stage)
             {
-                Timer timer{"Newton Iteration"};
-                m_newton_iter             = newton_iter;
-                m_frame_newton_iterations = newton_iter + 1;
+                m_time_integrator_manager->predict_dof(stage);
+                remaining_weight      = 1.0;
+                completed_outer_steps = 0;
 
-                // 1) Compute animation substep ratio
-                compute_animation_substep_ratio(newton_iter);
+                // 3. Adaptive Parameter Calculation, once per frame
+                // Now safe to call compute_adaptive_mu->diag_norm() after step_animation
+                if(stage == 0)
+                    compute_adaptive_mu();
 
-                // 2) Linearize contact constraints
-                linearize_constraints();
+                // 4. Nonlinear-Newton Iteration
+                m_newton_tolerance_manager->pre_newton(m_current_frame);
 
-                // 3) Compute Dynamic Topo Effect Gradient and Hessian => G:Vector3, H:Matrix3x3
-                //    - Contact Effect
-                //    - Other DyTopo Effects
-                m_state = SimEngineState::ComputeDyTopoEffect;
-                compute_dytopo_effect();
-
-
-                // 4) Solve Global Linear System => dx = A^-1 * b
-                m_state = SimEngineState::SolveGlobalLinearSystem;
+                // AL progress also applies without an active set. In that case
+                // each completed outer step is collision-free and has alpha = 1.
+                const Float toi_threshold =
+                    m_global_active_set_manager ?
+                        m_global_active_set_manager->toi_threshold() :
+                        world()
+                            .scene()
+                            .config()
+                            .find<Float>("contact/al-ipc/toi_threshold")
+                            ->view()[0];
+                auto   newton_max_iter = m_newton_max_iter->view()[0];
+                auto   newton_min_iter = m_newton_min_iter->view()[0];
+                IndexT newton_iter     = 0;
+                for(; newton_iter < newton_max_iter; ++newton_iter)
                 {
-                    Timer timer{"Solve Global Linear System"};
-                    m_global_linear_system->solve();
-                    m_frame_linear_solver_iterations +=
-                        m_global_linear_system->last_solve_iterations();
-                }
+                    Timer timer{"Newton Iteration"};
+                    m_newton_iter = newton_iter;
+                    ++m_frame_newton_iterations;
 
-                // 5) The inner tolerance check reads the global displacement
-                // reduction produced by this iteration's collection.
-                m_global_vertex_manager->collect_vertex_displacements();
-                NewtonToleranceManager::ResultInfo result_info;
-                result_info.frame(m_current_frame);
-                result_info.newton_iter(newton_iter);
-                m_newton_tolerance_manager->check(result_info);
-                const bool newton_converged = result_info.converged();
+                    // 1) Compute animation substep ratio
+                    compute_animation_substep_ratio(newton_iter);
 
-                // 6) Begin Line Search
-                m_state                = SimEngineState::LineSearch;
-                SizeT line_search_iter = 0;
-                {
-                    Timer timer{"Line Search"};
+                    // 2) Linearize contact constraints
+                    linearize_constraints();
 
-                    // Reset Alpha
-                    alpha = 1.0;
+                    // 3) Compute Dynamic Topo Effect Gradient and Hessian => G:Vector3, H:Matrix3x3
+                    //    - Contact Effect
+                    //    - Other DyTopo Effects
+                    m_state = SimEngineState::ComputeDyTopoEffect;
+                    compute_dytopo_effect();
 
-                    // Record Current State x to x_0
-                    m_line_searcher->record_start_point();
-                    m_global_vertex_manager->record_start_point();
 
-                    // Compute Current Energy => E_0
-                    Float E0 = m_line_searcher->compute_energy(true);  // initial energy
-
-                    // * Step Forward => x = x_0 + alpha * dx
-                    // Compute Test Energy => E
-                    m_frame_last_line_search_alpha = alpha;
-                    Float E                        = compute_energy(alpha);
-                    ++m_frame_line_search_trials;
-
-                    while(true)
+                    // 4) Solve Global Linear System => dx = A^-1 * b
+                    m_state = SimEngineState::SolveGlobalLinearSystem;
                     {
-                        Timer timer{"Line Search Iteration"};
-                        m_line_search_iter = line_search_iter;
+                        Timer timer{"Solve Global Linear System"};
+                        m_global_linear_system->solve();
+                        m_frame_linear_solver_iterations +=
+                            m_global_linear_system->last_solve_iterations();
+                    }
 
-                        if(details::al_line_search_accepts(E0, E, newton_converged))
-                            break;
-                        if(line_search_iter >= m_line_searcher->max_iter())
+                    // 5) The inner tolerance check reads the global displacement
+                    // reduction produced by this iteration's collection.
+                    m_global_vertex_manager->collect_vertex_displacements();
+                    NewtonToleranceManager::ResultInfo result_info;
+                    result_info.frame(m_current_frame);
+                    result_info.newton_iter(newton_iter);
+                    m_newton_tolerance_manager->check(result_info);
+                    const bool newton_converged = result_info.converged();
+
+                    // 6) Begin Line Search
+                    m_state                = SimEngineState::LineSearch;
+                    SizeT line_search_iter = 0;
+                    {
+                        Timer timer{"Line Search"};
+
+                        // Reset Alpha
+                        alpha = 1.0;
+
+                        // Record Current State x to x_0
+                        m_line_searcher->record_start_point();
+                        m_global_vertex_manager->record_start_point();
+
+                        // Compute Current Energy => E_0
+                        Float E0 = m_line_searcher->compute_energy(true);  // initial energy
+
+                        // * Step Forward => x = x_0 + alpha * dx
+                        // Compute Test Energy => E
+                        m_frame_last_line_search_alpha = alpha;
+                        Float E                        = compute_energy(alpha);
+                        ++m_frame_line_search_trials;
+
+                        while(true)
                         {
-                            // Keep this evaluated trial for the next inner
-                            // Newton iteration, even in strict mode.
-                            report_line_search_limit(alpha, E0, E);
-                            break;
+                            Timer timer{"Line Search Iteration"};
+                            m_line_search_iter = line_search_iter;
+
+                            if(details::al_line_search_accepts(E0, E, newton_converged))
+                                break;
+                            if(line_search_iter >= m_line_searcher->max_iter())
+                            {
+                                // Keep this evaluated trial for the next inner
+                                // Newton iteration, even in strict mode.
+                                report_line_search_limit(alpha, E0, E);
+                                break;
+                            }
+
+                            alpha /= 2;
+                            ++line_search_iter;
+                            m_frame_last_line_search_alpha = alpha;
+                            E = compute_energy(alpha);
+                            ++m_frame_line_search_trials;
+                        }
+                    }
+
+                    // A backtracked step has not solved the current fixed-slack
+                    // subproblem. Continue Newton without changing multipliers or
+                    // the collision-free reference state; a full step marks the
+                    // inner AL solve boundary.
+                    if(line_search_iter > 0 && !newton_converged)
+                        continue;
+
+                    // 7) CCD for AL contact
+                    m_state = SimEngineState::AdvanceNonPenetrate;
+                    alpha   = 1.0;
+                    if(m_global_active_set_manager)
+                    {
+                        Timer timer{"Advance Non-Penetrating Positions"};
+                        m_global_active_set_manager->update_lambda();
+
+                        // Setup Displacements for CCD
+                        m_global_active_set_manager->prepare_ccd();
+                        detect_trajectory_candidates(1.0);
+                        alpha = filter_toi(1.0);
+                        m_global_active_set_manager->update_active_set();
+                        m_global_active_set_manager->post_ccd();
+
+                        if(!std::isfinite(alpha))
+                        {
+                            logger::warn("AL CCD returned a non-finite step; clamping progress to zero.");
+                            alpha = 0.0;
+                        }
+                        else
+                        {
+                            alpha = std::clamp(alpha, Float{0.0}, Float{1.0});
                         }
 
-                        alpha /= 2;
-                        ++line_search_iter;
-                        m_frame_last_line_search_alpha = alpha;
-                        E                              = compute_energy(alpha);
-                        ++m_frame_line_search_trials;
+                        if(alpha > m_global_active_set_manager->alpha_lower_bound())
+                            m_global_active_set_manager->advance_non_penetrate_positions(alpha);
+                        else
+                            alpha = 0.0;
                     }
-                }
 
-                // A backtracked step has not solved the current fixed-slack
-                // subproblem. Continue Newton without changing multipliers or
-                // the collision-free reference state; a full step marks the
-                // inner AL solve boundary.
-                if(line_search_iter > 0 && !newton_converged)
-                    continue;
+                    // Algorithm 1: the early-state weight remains one through the
+                    // first K_min - 1 completed outer solves, then every applied
+                    // collision-free step attenuates it by (1 - alpha).
+                    ++completed_outer_steps;
+                    const IndexT k_min = details::al_effective_k_min(
+                        m_semi_implicit_enabled, m_semi_implicit_kmin->view()[0]);
+                    remaining_weight = details::al_update_remaining_weight(
+                        remaining_weight, alpha, completed_outer_steps, k_min);
 
-                // 7) CCD for AL contact
-                m_state = SimEngineState::AdvanceNonPenetrate;
-                alpha   = 1.0;
-                if(m_global_active_set_manager)
-                {
-                    Timer timer{"Advance Non-Penetrating Positions"};
-                    m_global_active_set_manager->update_lambda();
+                    bool converged = convergence_check(toi_threshold);
+                    bool terminated = converged && (newton_iter + 1 >= newton_min_iter);
 
-                    // Setup Displacements for CCD
-                    m_global_active_set_manager->prepare_ccd();
-                    detect_trajectory_candidates(1.0);
-                    alpha = filter_toi(1.0);
-                    m_global_active_set_manager->update_active_set();
-                    m_global_active_set_manager->post_ccd();
-
-                    if(!std::isfinite(alpha))
+                    if(terminated)
                     {
-                        logger::warn("AL CCD returned a non-finite step; clamping progress to zero.");
-                        alpha = 0.0;
+                        m_frame_converged = ++converged_stages == stage_count;
+                        break;
                     }
-                    else
-                    {
-                        alpha = std::clamp(alpha, Float{0.0}, Float{1.0});
-                    }
-
-                    if(alpha > m_global_active_set_manager->alpha_lower_bound())
-                        m_global_active_set_manager->advance_non_penetrate_positions(alpha);
-                    else
-                        alpha = 0.0;
                 }
 
-                // Algorithm 1: the early-state weight remains one through the
-                // first K_min - 1 completed outer solves, then every applied
-                // collision-free step attenuates it by (1 - alpha).
-                ++completed_outer_steps;
-                const IndexT k_min =
-                    details::al_effective_k_min(m_semi_implicit_enabled,
-                                                m_semi_implicit_kmin->view()[0]);
-                remaining_weight = details::al_update_remaining_weight(
-                    remaining_weight, alpha, completed_outer_steps, k_min);
+                m_state = SimEngineState::RecoverNonPenetrate;
+                recover_non_penetrate_positions();
 
-                bool converged = convergence_check(toi_threshold);
-                bool terminated = converged && (newton_iter + 1 >= newton_min_iter);
+                // 5. Update Velocity and integrator history
+                finish_stage();
 
-                if(terminated)
-                {
-                    m_frame_converged = true;
-                    break;
-                }
+                // Check Newton Iteration
+                // report warnings or throw exceptions if needed
+                check_newton_iter(newton_iter);
             }
-
-            m_state = SimEngineState::RecoverNonPenetrate;
-            recover_non_penetrate_positions();
-
-            // 5. Update Velocity => v = (x - x_0) / dt
-            m_state = SimEngineState::UpdateVelocity;
-            {
-                Timer timer{"Update Velocity"};
-                m_time_integrator_manager->update_state();
-            }
-
-            // Check Newton Iteration
-            // report warnings or throw exceptions if needed
-            check_newton_iter(newton_iter);
             m_frame_completed = true;
         }
 

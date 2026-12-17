@@ -229,6 +229,8 @@ void ALSimplexNormalContact::Impl::do_assemble(GlobalContactManager::GradientHes
     auto PT_size = active_set->PTs().size(), EE_size = active_set->EEs().size();
     auto PT_grad = info.gradients().subview(0, PT_size * 4);
     auto EE_grad = info.gradients().subview(PT_size * 4, EE_size * 4);
+    PT_gradients = PT_grad;
+    EE_gradients = EE_grad;
     TripletMatrixView<Float, 3> PT_hess{};
     TripletMatrixView<Float, 3> EE_hess{};
     if(!info.gradient_only())
@@ -287,6 +289,11 @@ void ALSimplexNormalContact::do_compute_energy(GlobalContactManager::EnergyInfo&
 void ALSimplexNormalContact::do_assemble(GlobalContactManager::GradientHessianInfo& info)
 {
     m_impl.do_assemble(info);
+}
+
+void ALSimplexNormalContact::do_report_contact_rows(ContactRowInfo& info)
+{
+    info.simplex(m_impl.PT_gradients, m_impl.EE_gradients, {}, {}, false);
 }
 
 REGISTER_SIM_SYSTEM(ALSimplexNormalContact);

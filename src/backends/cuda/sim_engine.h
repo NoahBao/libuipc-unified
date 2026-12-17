@@ -38,6 +38,7 @@ class GlobalBodyManager;
 class GlobalContactManager;
 class GlobalDyTopoEffectManager;
 class GlobalTrajectoryFilter;
+class ContactVelocityFilter;
 class GlobalActiveSetManager;
 
 class TimeIntegratorManager;
@@ -103,6 +104,9 @@ class SimEngine final : public backend::SimEngine
     void advance();
     void advance_AL();
     void step_animation_and_external_forces();
+    // The velocity map, contact rules and history corrections of the stage
+    // whose positions were just solved.
+    void finish_stage();
     void reset_frame_stats();
     void dump_global_surface();
     void dump_global_surface_pre_ccd(SizeT newton_iter);
@@ -127,6 +131,7 @@ class SimEngine final : public backend::SimEngine
     GlobalContactManager*      m_global_contact_manager       = nullptr;
     GlobalDyTopoEffectManager* m_global_dytopo_effect_manager = nullptr;
     GlobalTrajectoryFilter*    m_global_trajectory_filter     = nullptr;
+    ContactVelocityFilter*     m_contact_velocity_filter      = nullptr;
 
     TimeIntegratorManager*  m_time_integrator_manager  = nullptr;
     LineSearcher*           m_line_searcher            = nullptr;

@@ -291,6 +291,11 @@ cuda_tool::CTripletMatrixView<Float, 3> SimplexFrictionalContact::PP_hessians() 
     return m_impl.PP_hessians;
 }
 
+void SimplexFrictionalContact::do_report_contact_rows(ContactRowInfo& info)
+{
+    info.simplex(PT_gradients(), EE_gradients(), PE_gradients(), PP_gradients(), true);
+}
+
 cuda_tool::CBuffer2DView<ContactCoeff> SimplexFrictionalContact::BaseInfo::contact_tabular() const
 {
     return m_impl->global_contact_manager->contact_tabular();

@@ -11,6 +11,7 @@
 #include <uipc/common/log.h>
 #include <implicit_geometry/half_plane_vertex_reporter.h>
 #include <active_set_system/al_active_set_math.h>
+#include <time_integrator/time_integrator_manager.h>
 #include <cuda_tool/cub.h>
 
 namespace uipc::backend::cuda
@@ -536,6 +537,56 @@ namespace
         d0(idx) = d;
     }
 
+    // The assembled penalty gradient is mu * (d0 + d_grad . x) * d_grad with mu
+    // scaled by decay^cnt. Choose d0 so that it equals -lambda * d_grad.
+    __global__ void apply_PH_multiplier_forces_kernel(
+        cuda_tool::CBufferView<Float>   mu_vertices,
+        Float                           decay,
+        cuda_tool::CBufferView<int>     PHs,
+        cuda_tool::CBufferView<int>     cnt,
+        cuda_tool::CBufferView<Vector3> x,
+        cuda_tool::CBufferView<Vector3> d_grad,
+        cuda_tool::CBufferView<Float>   lambda,
+        cuda_tool::BufferView<Float>    d0,
+        int                             n)
+    {
+        int idx = blockIdx.x * blockDim.x + threadIdx.x;
+        if(idx >= n)
+            return;
+        const Float mu = pow(decay, max(cnt(idx), 0)) * mu_vertices(PHs(idx));
+        d0(idx)        = -d_grad(idx).dot(x(PHs(idx)));
+        if(lambda(idx) > 0 && mu > 0)
+            d0(idx) -= lambda(idx) / mu;
+    }
+
+    __global__ void apply_simplex_multiplier_forces_kernel(
+        cuda_tool::CBufferView<Float>    mu_vertices,
+        Float                            decay,
+        cuda_tool::CBufferView<Vector4i> pairs,
+        cuda_tool::CBufferView<int>      cnt,
+        cuda_tool::CBufferView<Vector3>  x,
+        cuda_tool::CBufferView<Vector12> d_grad,
+        cuda_tool::CBufferView<Float>    lambda,
+        cuda_tool::BufferView<Float>     d0,
+        int                              n)
+    {
+        int idx = blockIdx.x * blockDim.x + threadIdx.x;
+        if(idx >= n)
+            return;
+        const Vector4i pair = pairs(idx);
+        Float          mu   = mu_vertices(pair(0));
+        Float          d    = 0.0;
+        for(int k = 0; k < 4; ++k)
+        {
+            mu = min(mu, mu_vertices(pair(k)));
+            d -= d_grad(idx).segment<3>(3 * k).dot(x(pair(k)));
+        }
+        mu *= pow(decay, max(cnt(idx), 0));
+        if(lambda(idx) > 0 && mu > 0)
+            d -= lambda(idx) / mu;
+        d0(idx) = d;
+    }
+
     __global__ void update_lambda_k1_kernel(cuda_tool::CBufferView<Float> mu_vertices,
                                             cuda_tool::CBufferView<int> PHs,
                                             cuda_tool::CBufferView<Vector3> x_hat,
@@ -661,7 +712,8 @@ void GlobalActiveSetManager::do_build()
     m_impl.global_trajectory_filter = require<GlobalTrajectoryFilter>();
     m_impl.global_vertex_manager    = require<GlobalVertexManager>();
     m_impl.global_simplicial_surface_manager = require<GlobalSimplicialSurfaceManager>();
-    m_impl.half_plane = find<HalfPlane>();
+    m_impl.half_plane              = find<HalfPlane>();
+    m_impl.time_integrator_manager = require<TimeIntegratorManager>();
 
     on_init_scene(
         [this]
@@ -1214,6 +1266,52 @@ void GlobalActiveSetManager::Impl::update_slack()
     }
 }
 
+void GlobalActiveSetManager::Impl::apply_multiplier_forces()
+{
+    auto x = global_vertex_manager->positions();
+
+    if(int n = static_cast<int>(PHs.size()); vertex_half_plane_trajectory_filter && n > 0)
+    {
+        auto k = apply_PH_multiplier_forces_kernel;
+        k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
+            mu_vertices.cview(),
+            decay_factor,
+            PHs.cview(),
+            PH_cnt.cview(),
+            x,
+            PH_d_grad.cview(),
+            PH_lambda.cview(),
+            PH_d0.view(),
+            n);
+        CUDA_TOOL_CHECK(cudaGetLastError());
+    }
+
+    auto apply = [&](cuda_tool::DeviceBuffer<Vector4i>& pairs,
+                     cuda_tool::DeviceBuffer<int>&      cnt,
+                     cuda_tool::DeviceBuffer<Vector12>& d_grad,
+                     cuda_tool::DeviceBuffer<Float>&    lambda,
+                     cuda_tool::DeviceBuffer<Float>&    d0)
+    {
+        int n = static_cast<int>(pairs.size());
+        if(n == 0)
+            return;
+        auto k = apply_simplex_multiplier_forces_kernel;
+        k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
+            mu_vertices.cview(),
+            decay_factor,
+            pairs.cview(),
+            cnt.cview(),
+            x,
+            d_grad.cview(),
+            lambda.cview(),
+            d0.view(),
+            n);
+        CUDA_TOOL_CHECK(cudaGetLastError());
+    };
+    apply(PTs, PT_cnt, PT_d_grad, PT_lambda, PT_d0);
+    apply(EEs, EE_cnt, EE_d_grad, EE_lambda, EE_d0);
+}
+
 void GlobalActiveSetManager::Impl::update_lambda()
 {
     using namespace cuda_tool;
@@ -1346,6 +1444,11 @@ void GlobalActiveSetManager::Impl::advance_non_penetrate_positions(Float alpha)
 cuda_tool::CBufferView<int> GlobalActiveSetManager::PHs() const
 {
     return m_impl.PHs.view();
+}
+
+cuda_tool::CBufferView<Vector2i> GlobalActiveSetManager::PH_idx() const
+{
+    return m_impl.PH_idx.view();
 }
 
 cuda_tool::CBufferView<Float> GlobalActiveSetManager::PH_d0() const
@@ -1513,6 +1616,11 @@ Float GlobalActiveSetManager::StiffnessEstimateInfo::dt() const noexcept
     return m_impl->dt_attr->view()[0];
 }
 
+Float GlobalActiveSetManager::StiffnessEstimateInfo::kinetic_scale() const noexcept
+{
+    return m_impl->time_integrator_manager->scheme().kinetic_scale();
+}
+
 void GlobalActiveSetManager::Impl::init(WorldVisitor& world)
 {
     auto config = world.scene().config();
@@ -1562,6 +1670,11 @@ void GlobalActiveSetManager::linearize_constraints()
 void GlobalActiveSetManager::update_slack()
 {
     m_impl.update_slack();
+}
+
+void GlobalActiveSetManager::apply_multiplier_forces()
+{
+    m_impl.apply_multiplier_forces();
 }
 
 void GlobalActiveSetManager::update_lambda()

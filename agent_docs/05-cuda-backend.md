@@ -66,7 +66,7 @@ legacy component.
 | `linear_system/` | Linear solves: GlobalLinearSystem, fused PCG, SpMV, preconditioners |
 | `line_search/` | Line-search energy evaluation |
 | `newton_tolerance/` | Newton convergence criteria |
-| `time_integrator/` | Time integration and velocity update (BDF1, etc.) |
+| `time_integrator/` | Time integration and velocity update: BDF1, BDF2, Newmark, SDIRK2 (`stage_scheme.h`) |
 | `animator/` | Animation stepping |
 | `external_force/` | External force computation |
 | `diff_sim/` | Differentiable simulation |
@@ -542,6 +542,18 @@ mode-2 FusedPCG below): the solve is only enqueued, and
 waits for that solve. The IPC Newton loop therefore collects the count after
 the line search, whose read-backs have already waited for the solve. Keep this
 contract host-only and cheap: profilers call it once per measured frame.
+
+`EnergyReportFeature` (`line_search/energy_report.cu`) evaluates the physical
+energies between frames by type (`core::SceneEnergy`). Each
+`LineSearchReporter` adds its terms in `do_report_energy_terms()`: the kinetic
+and gravity terms from the state, the others from the line-search producers
+divided by `dt^2`. Every new ABD or FEM subreporter and DyTopo reporter names
+its term in `do_energy_term()`; the AL-IPC contacts return null because their
+augmented terms are no potential. The report must not change the next frame.
+`GlobalTrajectoryFilter::refresh_active_set()` therefore detects contacts only
+before the first frame or after a state write, when no active set matches the
+positions, and then discards them as friction candidates. Run
+`uipc_test_sim_case "96_*"`, which compares runs with and without the report.
 
 `ContactSystemFeature` exports zero instances until a completed advance after
 initialization or recovery. On a completed IPC frame, per-pair energies come
@@ -1162,6 +1174,40 @@ FEMLineSearchReporter_step_forward_kernel
 - Device fills and copies use the `cuda_tool` buffer/stream APIs; fill
   kernels appear as `details::buffer_fill_kernel<T>` in profiler output.
 - `_shorten_kernel_name()` in `python/src/uipc/profile/nsight.py` was originally used to extract the outer function name from `parallel_for_kernel<Lambda>`; with named kernels this proxy is no longer needed (the symbols are readable as-is).
+
+### Time integrators and the contact velocity filter
+
+`StageScheme` (`time_integrator/stage_scheme.h`) holds everything that differs
+between integrators: the known state `x_bar`, `v_bar`, the effective step `tau`
+and the stage count. `advance_ipc.cu` and `advance_al.cu` solve one position
+problem per stage. Each stage calls `predict_dof(stage)`, runs the Newton loop
+and ends with `SimEngine::finish_stage()`.
+
+- The potentials keep their factor `h^2`. The kinetic energy is scaled by
+  `kinetic_scale() = (h / tau)^2` instead, so a force is `-G / h^2` and an
+  impulse of the mapped velocity is `-G tau / h^2`. The AL penalty is scaled
+  with the inertia. Soft position and transform constraints are not.
+- The higher-order FEM and ABD integrators share the two history buffers of
+  `FEMBDF2State` and `ABDBDF2State`. BDF2 stores the previous state, Newmark
+  the acceleration and SDIRK2 the first-stage solution. The class names stay
+  because checkpoints use them.
+- BDF2 and Newmark take one BDF1 step without history (`StageScheme::startup`).
+  An extrapolated history would limit BDF2 to first order.
+- `ContactVelocityFilter` assembles the contact gradient once more after each
+  solve (`accumulate_stage`), which gives the direct contact displacement
+  `tau^2 M^-1 f`. After the last stage, `filter_velocity` corrects the velocity
+  with parallel mass-splitting sweeps. `correct_history` then removes the
+  contact jump from the integrator history.
+- A contact is identified between assemblies by a hash of its vertices.
+  Friction of a contact without a normal force in this step is removed.
+- Contact reporters describe their rows in `do_report_contact_rows`. A new
+  reporter must implement it, and its gradient doublets must be ordered by
+  contact, with the vertices of side A first.
+- The affine mobility is that of the rigid motion, `T (T^T M T)^-1 T^T`. Fixed
+  and externally driven bodies have none.
+- AL-IPC adds a contact when the gap would close, then enforces a gap of
+  `d_hat`. The exit speed `d_hat / tau` is an artifact that shrinks with
+  `d_hat`. It exists with BDF1 as well.
 
 ### Resource-aware contact and FEM assembly
 

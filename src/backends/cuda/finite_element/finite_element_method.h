@@ -439,6 +439,7 @@ class FiniteElementMethod final : public SimSystem
     friend class FiniteElementBDF1KineticDiffParmReporter;
     friend class FEMAdjointMethodReplayer;
     friend class FEMTimeIntegrator;
+    friend class ContactVelocityFilter;
     friend class FEMDiffSimManager;
     friend class InitialStateDiff;
 

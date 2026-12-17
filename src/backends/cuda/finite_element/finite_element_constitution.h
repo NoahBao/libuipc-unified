@@ -32,6 +32,9 @@ class FiniteElementConstitution : public SimSystem
     virtual void do_report_extent(ReportExtentInfo& info)         = 0;
     virtual void do_compute_energy(ComputeEnergyInfo& info)       = 0;
     virtual void do_compute_gradient_hessian(ComputeGradientHessianInfo& info) = 0;
+    // The energy in joules of the undeformed elements, when the energy density
+    // is not zero at rest. The energy report subtracts it.
+    virtual Float                       do_rest_energy() { return 0.0; }
     const FiniteElementMethod::DimInfo& dim_info() const noexcept;
     const FiniteElementMethod::ConstitutionInfo& constitution_info() const noexcept;
 
@@ -42,6 +45,7 @@ class FiniteElementConstitution : public SimSystem
     friend class FEM3DConstitution;
     friend class FiniteElementMethod;
     friend class FiniteElementElastics;
+    friend class FEMLineSearchReporter;
 
     friend class FiniteElementConstitutionDiffParmReporter;
     friend class FiniteElementConstitutionLinearSubsystemReporter;

@@ -220,6 +220,10 @@ class InterPrimitiveConstitutionManager final : public DyTopoEffectReporter
         GlobalDyTopoEffectManager::GradientHessianExtentInfo& info) override final;
     void do_assemble(GlobalDyTopoEffectManager::GradientHessianInfo& info) override;
     void do_compute_energy(GlobalDyTopoEffectManager::EnergyInfo& info) override;
+    virtual Float core::SceneEnergy::*do_energy_term() const noexcept override
+    {
+        return &core::SceneEnergy::stitch;
+    }
 
     virtual EnergyComponentFlags component_flags() override final
     {

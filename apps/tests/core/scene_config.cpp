@@ -13,7 +13,7 @@ TEST_CASE("scene_config_schema_and_validation", "[scene][config]")
 
     REQUIRE(schema.at("schemaVersion") == 1);
     REQUIRE(schema.at("strictUnknownKeys") == true);
-    REQUIRE(entries.size() == 53);
+    REQUIRE(entries.size() == 56);
     REQUIRE(entries.at("diff_sim/linear_system/tol_rate").at("default").get<Float>()
             == Catch::Approx(1e-14));
     REQUIRE(entries.at("diff_sim/linear_system/max_iter").at("default").get<IndexT>() == 30000);
@@ -70,6 +70,10 @@ TEST_CASE("scene_config_schema_and_validation", "[scene][config]")
 
         config                       = Scene::default_config();
         config["integrator"]["type"] = "rk4";
+        REQUIRE_THROWS(Scene{config});
+
+        config = Scene::default_config();
+        config["integrator"]["velocity_filter"]["restitution"] = 1.5;
         REQUIRE_THROWS(Scene{config});
 
         config                               = Scene::default_config();

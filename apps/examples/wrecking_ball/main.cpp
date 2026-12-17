@@ -29,8 +29,8 @@ int main()
     config["contact"]["enable"]             = true;
     config["contact"]["d_hat"]              = 0.01;
     config["line_search"]["max_iter"]       = 8;
+    config["integrator"]["type"] = "sdirk2";   // "bdf1", "bdf2", "newmark" or "sdirk2"
     test::Scene::dump_config(config, this_output_path);
-
 
     Scene scene{config};
     {
@@ -175,6 +175,8 @@ int main()
     world.init(scene);
     SceneIO sio{scene};
     sio.write_surface(fmt::format("{}scene_surface{}.obj", this_output_path, 0));
+    EnergyRecorder energy{world, scene, fmt::format("{}energy.csv", this_output_path)};
+    energy.record();  // initial state
     world.dump();
 
     while(world.frame() < 1000)
@@ -184,6 +186,7 @@ int main()
         world.dump();
         sio.write_surface(
             fmt::format("{}scene_surface{}.obj", this_output_path, world.frame()));
+        energy.record();
         fmt::println("frame: {}", world.frame());
     }
 }

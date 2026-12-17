@@ -153,6 +153,11 @@ class VertexHalfPlaneFrictionalContact : public ContactReporter
         GlobalContactManager::GradientHessianExtentInfo& info) override final;
     virtual void do_assemble(GlobalContactManager::GradientHessianInfo& info) override final;
     virtual void do_build(ContactReporter::BuildInfo& info) override final;
+    virtual void do_report_contact_rows(ContactRowInfo& info) override final;
+    virtual Float core::SceneEnergy::*do_energy_term() const noexcept override final
+    {
+        return &core::SceneEnergy::friction;
+    }
 
     Impl m_impl;
 };

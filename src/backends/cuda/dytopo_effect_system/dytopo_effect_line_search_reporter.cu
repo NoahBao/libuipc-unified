@@ -33,6 +33,7 @@ REGISTER_SIM_SYSTEM(DyTopoEffectLineSearchReporter);
 void DyTopoEffectLineSearchReporter::do_build(LineSearchReporter::BuildInfo& info)
 {
     m_impl.global_dytopo_effect_manager = require<GlobalDyTopoEffectManager>();
+    m_impl.global_trajectory_filter     = find<GlobalTrajectoryFilter>();
 }
 
 void DyTopoEffectLineSearchReporter::do_init(LineSearchReporter::InitInfo& info)
@@ -167,5 +168,26 @@ void DyTopoEffectLineSearchReporter::do_reduce_energy(LineSearcher::ComputeEnerg
 
     DeviceReduce(info.stream())
         .Sum(m_impl.energies.data(), info.energy().data(), m_impl.energies.size());
+}
+
+void DyTopoEffectLineSearchReporter::do_report_energy_terms(LineSearcher::EnergyTermInfo& info)
+{
+    auto& manager   = m_impl.global_dytopo_effect_manager->m_impl;
+    auto  reporters = manager.dytopo_effect_reporters.view();
+
+    if(m_impl.global_trajectory_filter
+       && std::ranges::any_of(reporters,
+                              [](DyTopoEffectReporter* R) {
+                                  return R->do_energy_term() == &core::SceneEnergy::contact;
+                              }))
+        m_impl.global_trajectory_filter->refresh_active_set();
+
+    m_impl.compute_energy(false, nullptr, false);
+    for(auto&& [i, R] : enumerate(reporters))
+    {
+        auto [offset, count] = manager.reporter_energy_offsets_counts[i];
+        if(auto term = R->do_energy_term())
+            info.add_scaled(term, m_impl.energies.view(offset, count));
+    }
 }
 }  // namespace uipc::backend::cuda

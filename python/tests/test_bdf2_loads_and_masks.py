@@ -30,11 +30,13 @@ def simulate(path, mesh, gravity):
 
 
 def reference(x0, v0, acceleration):
-    # Virtual-history starter: x(-h)=x0-h*v0 and v(-h)=v0.
-    # Apply the BDF2 derivative to dx/dt=v and dv/dt=a separately.
-    x, v = x0, v0
-    old_x, old_v = x0 - DT * v0, v0
-    for _ in range(4):
+    # The first step is BDF1. Then apply the BDF2 derivative to dx/dt=v and
+    # dv/dt=a separately.
+    old_x, old_v = x0, v0
+    v = v0 + DT * acceleration
+    x = x0 + DT * v
+    yield x, v
+    for _ in range(3):
         old_v, v = v, (4 * v - old_v + 2 * DT * acceleration) / 3
         old_x, x = x, (4 * x - old_x + 2 * DT * v) / 3
         yield x, v

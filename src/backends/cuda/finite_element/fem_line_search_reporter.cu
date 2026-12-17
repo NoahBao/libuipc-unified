@@ -53,6 +53,24 @@ namespace
         xs(i) = step_position(x_temps(i), alpha, dxs(i));
     }
 
+    __global__ void FEMLineSearchReporter_state_energy_kernel(
+        cuda_tool::CBufferView<IndexT>  is_fixed,
+        cuda_tool::CBufferView<Float>   masses,
+        cuda_tool::CBufferView<Vector3> xs,
+        cuda_tool::CBufferView<Vector3> vs,
+        cuda_tool::CBufferView<Vector3> gravities,
+        cuda_tool::BufferView<Float>    kinetic,
+        cuda_tool::BufferView<Float>    gravity,
+        int                             n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        const Float m = is_fixed(i) ? Float{0} : masses(i);
+        kinetic(i)    = 0.5 * m * vs(i).squaredNorm();
+        gravity(i)    = -m * gravities(i).dot(xs(i));
+    }
+
     __global__ void FEMLineSearchReporter_combine_energy_kernel(
         cuda_tool::CVarView<Float> kinetic_energy,
         cuda_tool::CVarView<Float> reporter_energy,
@@ -156,6 +174,9 @@ void FEMLineSearchReporter::Impl::compute_energy(LineSearcher::ComputeEnergyInfo
         for(auto&& [i, R] : enumerate(reporter_view))
         {
             auto [offset, count] = reporter_energy_offsets_counts[i];
+            // (before the first frame no constraint is active)
+            if(count == 0)
+                continue;
             ComputeEnergyInfo this_info{
                 reporter_energies.view(offset, count), info.dt(), side_streams};
             R->compute_energy(this_info);
@@ -183,6 +204,37 @@ void FEMLineSearchReporter::Impl::reduce_energy(LineSearcher::ComputeEnergyInfo&
     CUDA_TOOL_CHECK(cudaGetLastError());
 }
 
+void FEMLineSearchReporter::Impl::report_energy_terms(LineSearcher::EnergyTermInfo& info)
+{
+    int n = (int)fem().xs.size();
+    if(n > 0)
+    {
+        state_energies.resize_discard(2 * n);
+        auto k = FEMLineSearchReporter_state_energy_kernel;
+        k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
+            fem().is_fixed.cview(),
+            fem().masses.cview(),
+            fem().xs.cview(),
+            fem().vs.cview(),
+            fem().gravities.cview(),
+            state_energies.view(0, n),
+            state_energies.view(n, n),
+            n);
+        CUDA_TOOL_CHECK(cudaGetLastError());
+        info.add(&core::SceneEnergy::kinetic, state_energies.view(0, n));
+        info.add(&core::SceneEnergy::gravity, state_energies.view(n, n));
+    }
+
+    compute_energy(info.compute_info());
+    for(auto&& [i, R] : enumerate(reporters.view()))
+    {
+        auto [offset, count] = reporter_energy_offsets_counts[i];
+        info.add_scaled(R->energy_term(), reporter_energies.view(offset, count));
+    }
+    for(auto&& c : fem().constitutions.view())
+        info.add(&core::SceneEnergy::elastic, -c->do_rest_energy());
+}
+
 void FEMLineSearchReporter::Impl::init(LineSearchReporter::InitInfo& info)
 {
     kinetic_energies.resize_discard(fem().xs.size());
@@ -194,6 +246,11 @@ void FEMLineSearchReporter::Impl::init(LineSearchReporter::InitInfo& info)
         R->init();
 
     reporter_energy_offsets_counts.resize(reporter_view.size());
+}
+
+void FEMLineSearchReporter::do_report_energy_terms(LineSearcher::EnergyTermInfo& info)
+{
+    m_impl.report_energy_terms(info);
 }
 
 void FEMLineSearchReporter::add_reporter(FEMLineSearchSubreporter* reporter)

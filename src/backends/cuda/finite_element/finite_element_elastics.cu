@@ -226,6 +226,11 @@ class FiniteElementElasticsLineSearchSubreporter final : public FEMLineSearchSub
 
     virtual void do_init(InitInfo& info) override {}
 
+    virtual LineSearcher::EnergyTermInfo::Term do_energy_term() const noexcept override
+    {
+        return &core::SceneEnergy::elastic;
+    }
+
     virtual void do_report_extent(ReportExtentInfo& info) override
     {
         auto energy_count = el().constitution_energy_offsets_counts.total_count();

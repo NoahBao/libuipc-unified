@@ -27,6 +27,7 @@
 #include <sim_system.h>
 #include <dytopo_effect_system/global_dytopo_effect_manager.h>
 #include <energy_component_flags.h>
+#include <uipc/core/energy_report_feature.h>
 
 namespace uipc::backend::cuda
 {
@@ -69,6 +70,9 @@ class DyTopoEffectReporter : public SimSystem
     // next do_assemble() launches for the current active set (default 0).
     virtual SizeT                do_report_assembly_blocks();
     virtual EnergyComponentFlags component_flags() = 0;
+    // The type of the energies, or null when they are no physical potential
+    // (the augmented Lagrangian of the AL-IPC contacts).
+    virtual Float core::SceneEnergy::*do_energy_term() const noexcept = 0;
 
   private:
     friend class GlobalDyTopoEffectManager;

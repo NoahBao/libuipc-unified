@@ -28,6 +28,7 @@
 namespace uipc::backend::cuda
 {
 class Animator;
+class TimeIntegratorManager;
 class GlobalAnimator final : public SimSystem
 {
   public:
@@ -36,6 +37,9 @@ class GlobalAnimator final : public SimSystem
      * @brief aim_pos_this_iter = aim_position * alpha + prev_position * (1 - alpha)
      */
     Float substep_ratio() noexcept;
+    // The ratio for the aims of the stage being solved: an inner stage of a
+    // multi-stage integrator ends at scheme().stage_fraction() of the step.
+    Float aim_ratio() noexcept;
     // Changes whenever step() changes the line-search energy count of a
     // constraint, i.e. the extent of an energy producer's launches and the
     // energy ranges the producers write (LineSearcher keys its cached
@@ -53,7 +57,8 @@ class GlobalAnimator final : public SimSystem
 
     virtual void do_build() override;
 
-    SimSystemSlotCollection<Animator> m_animators;
+    SimSystemSlotCollection<Animator>    m_animators;
+    SimSystemSlot<TimeIntegratorManager> m_time_integrator_manager;
 
     Float m_substep_ratio = 1.0;
     vector<IndexT> m_energy_counts;  // of every animator's constraints, after step()

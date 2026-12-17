@@ -9,6 +9,7 @@
 #include <diff_sim/global_adjoint_method_replayer.h>
 #include <collision_detection/global_trajectory_filter.h>
 #include <contact_system/global_contact_manager.h>
+#include <contact_system/contact_velocity_filter.h>
 #include <dytopo_effect_system/global_dytopo_effect_manager.h>
 #include <contact_system/global_diff_contact_manager.h>
 #include <cuda/atomic>
@@ -118,7 +119,9 @@ REGISTER_SIM_SYSTEM(AdjointMethod);
 
 void AdjointMethod::do_build()
 {
-    m_impl.using_bdf1              = find<BDF1Flag>() != nullptr;
+    // The adjoint covers the plain BDF1 step only: no history of another
+    // integrator and no contact velocity filter.
+    m_impl.using_bdf1 = find<BDF1Flag>() && !find<ContactVelocityFilter>();
     m_impl.global_linear_system    = &require<GlobalLinearSystem>();
     m_impl.global_diff_sim_manager = &require<GlobalDiffSimManager>();
 
@@ -220,7 +223,8 @@ void AdjointMethod::compute_dLdP(cuda_tool::BufferView<Float>  out_dLdP,
                                  cuda_tool::CBufferView<Float> in_dLdx)
 {
     UIPC_ASSERT_THROW(m_impl.using_bdf1,
-                      "Backward requires the BDF1 integrator; BDF2 adjoint history is unsupported");
+                      "Backward requires the BDF1 integrator without a contact velocity filter; "
+                      "BDF2 adjoint history is unsupported, as are Newmark and SDIRK2");
     m_impl.global_diff_sim_manager->validate_configuration();
     UIPC_ASSERT_THROW(out_dLdP.size()
                           == m_impl.global_diff_sim_manager->parameters().size(),

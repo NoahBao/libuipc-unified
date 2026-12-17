@@ -83,6 +83,7 @@ class ABDLineSearchReporter final : public LineSearchReporter
         void step_forward(LineSearcher::StepInfo& info);
         void compute_energy(LineSearcher::ComputeEnergyInfo& info);
         void reduce_energy(LineSearcher::ComputeEnergyInfo& info);
+        void report_energy_terms(LineSearcher::EnergyTermInfo& info);
 
         SimSystemSlot<AffineBodyDynamics> affine_body_dynamics;
 
@@ -97,6 +98,9 @@ class ABDLineSearchReporter final : public LineSearchReporter
         cuda_tool::DeviceBuffer<Float> reporter_energies;
         cuda_tool::DeviceVar<Float>    total_reporter_energy;
 
+        // kinetic energies | gravity potentials, for the energy report only
+        cuda_tool::DeviceBuffer<Float> state_energies;
+
         AffineBodyDynamics::Impl& abd() const
         {
             return affine_body_dynamics->m_impl;
@@ -110,6 +114,7 @@ class ABDLineSearchReporter final : public LineSearchReporter
     virtual void do_step_forward(LineSearcher::StepInfo& info) override;
     virtual void do_compute_energy(LineSearcher::ComputeEnergyInfo& info) override;
     virtual void do_reduce_energy(LineSearcher::ComputeEnergyInfo& info) override;
+    virtual void do_report_energy_terms(LineSearcher::EnergyTermInfo& info) override;
     // The energies read the stepped DOFs only.
     virtual bool do_reads_active_set() const noexcept override { return false; }
 

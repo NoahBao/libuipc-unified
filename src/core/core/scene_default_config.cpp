@@ -77,9 +77,27 @@ static SceneConfigContract make_scene_config_contract()
     add("integrator/type",
         std::string{"bdf1"},
         "string",
-        "Select the backward-differentiation time integrator.",
+        "Select the time integrator. sdirk2 solves two position problems per frame, the others one.",
         {"src/backends/cuda/time_integrator"},
-        Json{{"enum", Json::array({"bdf1", "bdf2"})}});
+        Json{{"enum", Json::array({"bdf1", "bdf2", "newmark", "sdirk2"})}});
+    add("integrator/velocity_filter/mode",
+        std::string{"auto"},
+        "string",
+        "Correct the velocity after the position solve for restitution and Coulomb friction, and remove the contact jump from the integrator history. auto enables it for every integrator but bdf1, and for bdf1 with a positive restitution.",
+        {"src/backends/cuda/contact_system/contact_velocity_filter.cu"},
+        Json{{"enum", Json::array({"auto", "on", "off"})}});
+    add("integrator/velocity_filter/restitution",
+        Float{0.0},
+        "number",
+        "Coefficient of restitution of every contact, applied by the velocity filter.",
+        {"src/backends/cuda/contact_system/contact_velocity_filter.cu"},
+        Json{{"minimum", 0.0}, {"maximum", 1.0}});
+    add("integrator/velocity_filter/sweeps",
+        IndexT{16},
+        "integer",
+        "Parallel sweeps of the velocity filter over all contacts per frame.",
+        {"src/backends/cuda/contact_system/contact_velocity_filter.cu"},
+        Json{{"minimum", 1}});
 
     add("newton/max_iter",
         IndexT{1024},

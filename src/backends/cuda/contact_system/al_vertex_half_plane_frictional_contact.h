@@ -24,6 +24,8 @@ class ALVertexHalfPlaneFrictionalContact : public ContactReporter
 
         S<const geometry::AttributeSlot<Float>> dt_attr;
 
+        cuda_tool::CDoubletVectorView<Float, 3> gradients;
+
         void do_compute_energy(GlobalContactManager::EnergyInfo& info);
         void do_assemble(GlobalContactManager::GradientHessianInfo& info);
     };
@@ -39,6 +41,12 @@ class ALVertexHalfPlaneFrictionalContact : public ContactReporter
     virtual void do_assemble(GlobalContactManager::GradientHessianInfo& info) override final;
 
     virtual void do_build(ContactReporter::BuildInfo& info) override final;
+
+    virtual void do_report_contact_rows(ContactRowInfo& info) override final;
+    virtual Float core::SceneEnergy::*do_energy_term() const noexcept override final
+    {
+        return nullptr;
+    }
 
     Impl m_impl;
 };

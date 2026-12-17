@@ -37,7 +37,7 @@ void FEMALStiffnessEstimator::Impl::estimate_mu(EstimateInfo& info)
         k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
             info.mu_vertices(vertex_reporter->vertex_offset(), vertex_reporter->vertex_count()),
             finite_element_method->masses().cview(),
-            mu_scale_fem,
+            mu_scale_fem * info.kinetic_scale(),
             info.dt(),
             n);
         CUDA_TOOL_CHECK(cudaGetLastError());

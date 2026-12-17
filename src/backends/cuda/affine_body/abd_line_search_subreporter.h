@@ -22,9 +22,11 @@ class ABDLineSearchSubreporter : public SimSystem
     };
 
   protected:
-    virtual void do_build(BuildInfo& info)                 = 0;
-    virtual void do_init(InitInfo& info)                   = 0;
-    virtual void do_report_extent(ReportExtentInfo& info)  = 0;
+    virtual void do_build(BuildInfo& info) = 0;
+    // The type of the energies (see core::SceneEnergy).
+    virtual LineSearcher::EnergyTermInfo::Term do_energy_term() const noexcept = 0;
+    virtual void do_init(InitInfo& info)                    = 0;
+    virtual void do_report_extent(ReportExtentInfo& info)   = 0;
     virtual void do_compute_energy(ComputeEnergyInfo& info) = 0;
 
   private:
@@ -33,8 +35,9 @@ class ABDLineSearchSubreporter : public SimSystem
     friend class ABDLineSearchReporter;
     void init();
 
-    void report_extent(ReportExtentInfo& info);
-    void compute_energy(ComputeEnergyInfo& info);
+    LineSearcher::EnergyTermInfo::Term energy_term() const noexcept;
+    void                               report_extent(ReportExtentInfo& info);
+    void                               compute_energy(ComputeEnergyInfo& info);
 
     IndexT m_index = -1;
 };

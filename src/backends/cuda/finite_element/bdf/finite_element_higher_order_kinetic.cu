@@ -23,19 +23,20 @@
  */
 
 #include <finite_element/finite_element_kinetic.h>
-#include <time_integrator/bdf2_flag.h>
+#include <time_integrator/higher_order_flag.h>
+#include <time_integrator/time_integrator_manager.h>
 
 namespace uipc::backend::cuda
 {
 namespace
 {
-    __global__ void FiniteElementBDF2Kinetic_do_compute_energy_kernel(
+    __global__ void FiniteElementHigherOrderKinetic_do_compute_energy_kernel(
         cuda_tool::CBufferView<IndexT>  is_fixed,
         cuda_tool::CBufferView<Vector3> xs,
         cuda_tool::CBufferView<Vector3> x_tildes,
         cuda_tool::CBufferView<Float>   masses,
         cuda_tool::BufferView<Float>    Ks,
-        Float                           inv_beta,
+        Float                           kinetic_scale,
         int                             n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -54,11 +55,11 @@ namespace
             const auto& M       = masses(i);
             const auto  dx      = x - x_tilde;
 
-            K = inv_beta / 2 * dx.dot(M * dx);
+            K = kinetic_scale / 2 * dx.dot(M * dx);
         }
     }
 
-    __global__ void FiniteElementBDF2Kinetic_do_compute_gradient_hessian_kernel(
+    __global__ void FiniteElementHigherOrderKinetic_do_compute_gradient_hessian_kernel(
         cuda_tool::CBufferView<IndexT>            is_fixed,
         cuda_tool::CBufferView<Vector3>           xs,
         cuda_tool::CBufferView<Vector3>           x_tildes,
@@ -66,7 +67,7 @@ namespace
         cuda_tool::DoubletVectorView<Float, 3>    G3s,
         cuda_tool::TripletMatrixView<Float, 3, 3> H3x3s,
         bool                                      gradient_only,
-        Float                                     inv_beta,
+        Float                                     kinetic_scale,
         int                                       n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -84,7 +85,7 @@ namespace
         }
         else
         {
-            G = inv_beta * m * (x - x_tilde);
+            G = kinetic_scale * m * (x - x_tilde);
         }
 
         G3s(i).write(i, G);
@@ -92,28 +93,28 @@ namespace
         if(gradient_only)
             return;
 
-        const Matrix3x3 H = (inv_beta * masses(i)) * Matrix3x3::Identity();
+        const Matrix3x3 H = (kinetic_scale * masses(i)) * Matrix3x3::Identity();
         H3x3s(i).write(i, i, H);
     }
 }  // namespace
 
-class FiniteElementBDF2Kinetic final : public FiniteElementKinetic
+class FiniteElementHigherOrderKinetic final : public FiniteElementKinetic
 {
   public:
-    static constexpr Float beta     = 4.0 / 9.0;  // BDF2 beta coefficient
-    static constexpr Float inv_beta = Float{1} / beta;
+    SimSystemSlot<TimeIntegratorManager> time_integrator_manager;
 
     using FiniteElementKinetic::FiniteElementKinetic;
 
     void do_build(BuildInfo& info) override
     {
-        // need BDF2 flag for BDF2 time integration
-        require<BDF2Flag>();
+        // need the higher-order flag for BDF2, Newmark and SDIRK2
+        require<HigherOrderFlag>();
+        time_integrator_manager = require<TimeIntegratorManager>();
     }
 
     void do_compute_energy(ComputeEnergyInfo& info) override
     {
-        auto k = FiniteElementBDF2Kinetic_do_compute_energy_kernel;
+        auto k = FiniteElementHigherOrderKinetic_do_compute_energy_kernel;
         int  n = (int)info.xs().size();
         if(n > 0)
         {
@@ -123,7 +124,7 @@ class FiniteElementBDF2Kinetic final : public FiniteElementKinetic
                 info.x_tildes().cview(),
                 info.masses().cview(),
                 info.energies(),
-                inv_beta,
+                time_integrator_manager->scheme().kinetic_scale(),
                 n);
             CUDA_TOOL_CHECK(cudaGetLastError());
         }
@@ -131,8 +132,8 @@ class FiniteElementBDF2Kinetic final : public FiniteElementKinetic
 
     void do_compute_gradient_hessian(ComputeGradientHessianInfo& info) override
     {
-        auto k = FiniteElementBDF2Kinetic_do_compute_gradient_hessian_kernel;
-        int  n = (int)info.xs().size();
+        auto k = FiniteElementHigherOrderKinetic_do_compute_gradient_hessian_kernel;
+        int n = (int)info.xs().size();
         if(n > 0)
         {
             k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, info.stream()>>>(
@@ -143,12 +144,12 @@ class FiniteElementBDF2Kinetic final : public FiniteElementKinetic
                 info.gradients(),
                 info.hessians(),
                 info.gradient_only(),
-                inv_beta,
+                time_integrator_manager->scheme().kinetic_scale(),
                 n);
             CUDA_TOOL_CHECK(cudaGetLastError());
         }
     }
 };
 
-REGISTER_SIM_SYSTEM(FiniteElementBDF2Kinetic);
+REGISTER_SIM_SYSTEM(FiniteElementHigherOrderKinetic);
 }  // namespace uipc::backend::cuda

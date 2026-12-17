@@ -20,6 +20,9 @@ class ALSimplexNormalContact : public ContactReporter
         SimSystemSlot<GlobalSimplicialSurfaceManager> global_surf_manager;
         SimSystemSlot<GlobalActiveSetManager>         global_active_set_manager;
 
+        cuda_tool::CDoubletVectorView<Float, 3> PT_gradients;
+        cuda_tool::CDoubletVectorView<Float, 3> EE_gradients;
+
         void do_compute_energy(GlobalContactManager::EnergyInfo& info);
         void do_assemble(GlobalContactManager::GradientHessianInfo& info);
     };
@@ -35,6 +38,12 @@ class ALSimplexNormalContact : public ContactReporter
     virtual void do_assemble(GlobalContactManager::GradientHessianInfo& info) override final;
 
     virtual void do_build(ContactReporter::BuildInfo& info) override final;
+
+    virtual void do_report_contact_rows(ContactRowInfo& info) override final;
+    virtual Float core::SceneEnergy::*do_energy_term() const noexcept override final
+    {
+        return nullptr;
+    }
 
     Impl m_impl;
 };

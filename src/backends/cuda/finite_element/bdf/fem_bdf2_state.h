@@ -6,6 +6,9 @@
 namespace uipc::backend::cuda
 {
 class FiniteElementMethod;
+// The history of the selected higher-order integrator. Besides the previous
+// state of BDF2 it stores the carried acceleration of Newmark in v_n_1s and the
+// first-stage solution of SDIRK2 (see StageScheme::known_state()).
 class FEMBDF2State final : public SimSystem
 {
   public:
@@ -44,8 +47,8 @@ class FEMBDF2State final : public SimSystem
     void do_apply_recover(RecoverInfo& info) override;
     void do_clear_recover(RecoverInfo& info) override;
 
-    friend class FEMBDF2Integrator;
-    friend class BDF2Flag;
+    friend class FEMHigherOrderIntegrator;
+    friend class HigherOrderFlag;
 
     cuda_tool::BufferView<Vector3> x_n_1s() { return m_impl.x_n_1s.view(); }
     cuda_tool::BufferView<Vector3> v_n_1s() { return m_impl.v_n_1s.view(); }

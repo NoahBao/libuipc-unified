@@ -244,7 +244,7 @@ geometry::SimplicialComplex* InterAffineBodyAnimator::FilteredInfo::body_geo(
 
 Float InterAffineBodyAnimator::BaseInfo::substep_ratio() const noexcept
 {
-    return m_impl->global_animator->substep_ratio();
+    return m_impl->global_animator->aim_ratio();
 }
 
 cuda_tool::CBufferView<Vector12> InterAffineBodyAnimator::BaseInfo::qs() const noexcept
@@ -361,6 +361,11 @@ class InterAffineBodyAnimatorLineSearchSubreporter final : public ABDLineSearchS
     }
 
     virtual void do_init(InitInfo& info) override {}
+
+    virtual LineSearcher::EnergyTermInfo::Term do_energy_term() const noexcept override
+    {
+        return &core::SceneEnergy::constraint;
+    }
 
     virtual void do_report_extent(ReportExtentInfo& info) override
     {

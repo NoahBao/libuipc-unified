@@ -6,6 +6,7 @@
 #include <collision_detection/global_trajectory_filter.h>
 #include <dytopo_effect_system/global_dytopo_effect_manager.h>
 #include <contact_system/global_contact_manager.h>
+#include <contact_system/contact_velocity_filter.h>
 #include <diff_sim/global_diff_sim_manager.h>
 #include <global_geometry/global_simplicial_surface_manager.h>
 #include <global_geometry/global_vertex_manager.h>
@@ -45,6 +46,7 @@ void SimEngine::build()
     m_global_dytopo_effect_manager   = find<GlobalDyTopoEffectManager>();
     m_global_contact_manager         = find<GlobalContactManager>();
     m_global_trajectory_filter       = find<GlobalTrajectoryFilter>();
+    m_contact_velocity_filter        = find<ContactVelocityFilter>();
     m_global_animator                = find<GlobalAnimator>();
     m_global_external_force_manager  = find<GlobalExternalForceManager>();
     m_global_diff_sim_manager        = find<GlobalDiffSimManager>();

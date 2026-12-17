@@ -420,6 +420,20 @@ void GlobalTrajectoryFilter::require_discard_friction()
     m_impl.active_set_recorded = false;
 }
 
+void GlobalTrajectoryFilter::refresh_active_set()
+{
+    // A completed or recovered frame leaves the active set of its positions.
+    // There is none before the first frame and after a state write.
+    if(engine().frame() > 0 && !m_impl.should_discard_friction_candidates)
+        return;
+
+    detect(0.0);
+    filter_active();
+    m_impl.global_contact_manager->compute_adaptive_parameters();
+    // The next frame must not take friction candidates from this active set.
+    require_discard_friction();
+}
+
 void GlobalTrajectoryFilter::record_active_set()
 {
     auto positions = m_impl.global_vertex_manager->positions();

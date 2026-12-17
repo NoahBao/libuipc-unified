@@ -68,6 +68,8 @@ class LineSearchReporter : public SimSystem
     // info.filtered(), and return true; do_compute_energy then follows with
     // info.prelaunched(), without side streams.
     virtual bool do_prelaunch_energy(LineSearcher::ComputeEnergyInfo& info);
+    // Add the physical energies of the current state by type.
+    virtual void do_report_energy_terms(LineSearcher::EnergyTermInfo& info) = 0;
 
 
     virtual void do_build(BuildInfo& info);
@@ -80,6 +82,7 @@ class LineSearchReporter : public SimSystem
     void         compute_energy(LineSearcher::ComputeEnergyInfo& info);
     bool         prelaunch_energy(LineSearcher::ComputeEnergyInfo& info);
     void         reduce_energy(LineSearcher::ComputeEnergyInfo& info);
+    void         report_energy_terms(LineSearcher::EnergyTermInfo& info);
     bool         reads_active_set() const noexcept;
     void         init();
 

@@ -9,7 +9,7 @@ class AffineBodyDynamics;
 class AffineBodyVertexReporter;
 class GlobalJointDofManager;
 class GlobalAdjointMethodReplayer;
-class BDF2Flag;
+class HigherOrderFlag;
 class AffineBodyStateAccessorFeatureOverrider final : public core::AffineBodyStateAccessorFeatureOverrider
 {
   public:
@@ -17,7 +17,7 @@ class AffineBodyStateAccessorFeatureOverrider final : public core::AffineBodySta
                                             AffineBodyVertexReporter& vertex_reporter,
                                             GlobalJointDofManager& joint_dof_manager,
                                             GlobalAdjointMethodReplayer* replayer,
-                                            BDF2Flag* bdf2);
+                                            HigherOrderFlag* higher_order);
 
     SizeT get_body_count() override;
     void  do_copy_from(const geometry::SimplicialComplex& state_geo) override;
@@ -35,7 +35,7 @@ class AffineBodyStateAccessorFeatureOverrider final : public core::AffineBodySta
     AffineBodyVertexReporter&          m_vertex_reporter;
     GlobalJointDofManager&             m_joint_dof_manager;
     GlobalAdjointMethodReplayer*       m_replayer;
-    BDF2Flag*                          m_bdf2;
+    HigherOrderFlag*                   m_higher_order;
     cuda_tool::DeviceBuffer<Matrix4x4> m_export_matrices;
     mutable vector<Vector12>           m_buffer;
 };

@@ -106,10 +106,10 @@ with velocity `(1,0,0)`, zero gravity and disabled contact should move 0.01 m pe
 `[0.0066666667, 0.0155555556, 0.0251851852, 0.0350617284]`, while `World.is_valid()`
 remained true. The first-step discrepancy is one third of the intended displacement.
 
-The [FEM BDF2 bootstrap](../src/backends/cuda/finite_element/bdf/fem_bdf2_time_integrator.cu)
+The [FEM BDF2 bootstrap](../src/backends/cuda/finite_element/bdf/fem_higher_order_time_integrator.cu)
 copies current/previous position storage into history rather than constructing a
 consistent preceding state or taking a startup step. The
-[BDF2 formula](../src/backends/cuda/finite_element/bdf/sym/bdf2.inl) then applies
+[BDF2 formula](../src/backends/cuda/time_integrator/stage_scheme.h) then applies
 fixed `4/3`, `1/3`, `2/9` coefficients. The ABD implementation has the same history
 construction pattern, but the focused runtime probe was FEM/particle only.
 

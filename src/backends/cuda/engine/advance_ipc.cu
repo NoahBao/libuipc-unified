@@ -434,346 +434,357 @@ void SimEngine::advance()
             // MUST step animation before predicting dof
             // some animation may provide information for DOF prediction
             step_animation_and_external_forces();
-            m_time_integrator_manager->predict_dof();
-
-            // 3. Adaptive Parameter Calculation
-            bool reused_active_set    = reuse_active_set();
-            m_frame_active_set_reused = reused_active_set;
-            if(!reused_active_set)
-                detect_dcd_candidates(false);
-            compute_adaptive_kappa();
-
-            // 4. Nonlinear-Newton Iteration
-            m_newton_tolerance_manager->pre_newton(m_current_frame);
-
-            auto newton_max_iter = m_newton_max_iter->view()[0];
-            auto newton_min_iter = m_newton_min_iter->view()[0];
-            beta                 = 1.0;
-            IndexT newton_iter   = 0;
-
-            // Energy of the last line-search trial, valid until the frame
-            // ends. The next Newton iteration starts at that trial's position:
-            // nothing in between moves a vertex, runs filter_active or changes
-            // kappa or the friction set, so the trial's energy is that
-            // iteration's E_0 unless the animation substep ratio moved.
-            // (Energy reporting keeps one log entry per evaluation.)
-            bool  has_trial_energy           = false;
-            Float trial_energy               = 0.0;
-            Float trial_energy_substep_ratio = 0.0;
-
-            // Per-axis bound of the distance from the iteration's start point
-            // to the swept segment of the last trajectory detection: zero after
-            // a detecting iteration (the accepted position lies on that
-            // segment), growing by the accepted step of every reusing one.
-            Float candidate_drift = 0.0;
-            for(; newton_iter < newton_max_iter; ++newton_iter)
+            // Each stage of the integrator is one position solve.
+            const IndexT stage_count = m_time_integrator_manager->scheme().stage_count();
+            IndexT converged_stages = 0;
+            for(IndexT stage = 0; stage < stage_count; ++stage)
             {
-                Timer timer{"Newton Iteration"};
-                m_newton_iter             = newton_iter;
-                m_frame_newton_iterations = newton_iter + 1;
+                m_time_integrator_manager->predict_dof(stage);
 
-                // 1) Compute animation substep ratio
-                compute_animation_substep_ratio(newton_iter);
-
-
-                // 2) Collision pairs: iteration 0 uses the active set of the frame
-                //    start (DCD pass or reused). Later iterations reuse the previous
-                //    trajectory candidates: they cover the swept segment
-                //    x_k -> x_k + alpha*dx_k, which contains the accepted position,
-                //    and the last line-search trial already ran filter_active there.
-
-
-                // 3) Compute Dynamic Topo Effect Gradient and Hessian => G:Vector3, H:Matrix3x3
-                //    - Contact Effect
-                //    - Other DyTopo Effects
-                //    Contact-independent assembly producers run alongside.
-                //    The FEM elastic producer may go right after the contact
-                //    assembly kernels, beside them (prelaunch_ahead()).
-                m_global_linear_system->prepare_prelaunch(
-                    m_global_dytopo_effect_manager ?
-                        m_global_dytopo_effect_manager->assembly_blocks() :
-                        0);
-                m_state = SimEngineState::ComputeDyTopoEffect;
-                compute_dytopo_effect();
-
-
-                // 4) Solve Global Linear System => dx = A^-1 * b
-                //    (the solver's iteration count is collected after the line
-                //    search, whose read-backs have waited for the solve)
-                m_state = SimEngineState::SolveGlobalLinearSystem;
+                // 3. Adaptive Parameter Calculation, once per frame: a later
+                //    stage starts from the active set the stage before it left.
+                bool reused_active_set = false;
+                if(stage == 0)
                 {
-                    Timer timer{"Solve Global Linear System"};
-                    // the ABD and FEM steps are retrieved by the
-                    // displacement collection below (one kernel each)
-                    m_global_linear_system->solve(true);
+                    reused_active_set         = reuse_active_set();
+                    m_frame_active_set_reused = reused_active_set;
+                    if(!reused_active_set)
+                        detect_dcd_candidates(false);
+                    compute_adaptive_kappa();
                 }
 
+                // 4. Nonlinear-Newton Iteration
+                m_newton_tolerance_manager->pre_newton(m_current_frame);
 
-                // 5) Collect Vertex Displacements Globally (their copies
-                //    run with the line search's start-point copies below,
-                //    as one kernel)
-                cuda_tool::CopyBatch start_copies;
-                m_global_vertex_manager->collect_vertex_displacements(start_copies);
+                auto newton_max_iter = m_newton_max_iter->view()[0];
+                auto newton_min_iter = m_newton_min_iter->view()[0];
+                beta                 = 1.0;
+                IndexT newton_iter   = 0;
 
-                // 7) Begin Line Search
-                m_state = SimEngineState::LineSearch;
+                // Energy of the last line-search trial, valid until the frame
+                // ends. The next Newton iteration starts at that trial's position:
+                // nothing in between moves a vertex, runs filter_active or changes
+                // kappa or the friction set, so the trial's energy is that
+                // iteration's E_0 unless the animation substep ratio moved.
+                // (Energy reporting keeps one log entry per evaluation.)
+                bool  has_trial_energy           = false;
+                Float trial_energy               = 0.0;
+                Float trial_energy_substep_ratio = 0.0;
+
+                // Per-axis bound of the distance from the iteration's start point
+                // to the swept segment of the last trajectory detection: zero after
+                // a detecting iteration (the accepted position lies on that
+                // segment), growing by the accepted step of every reusing one.
+                Float candidate_drift = 0.0;
+                for(; newton_iter < newton_max_iter; ++newton_iter)
                 {
-                    Timer timer{"Line Search"};
+                    Timer timer{"Newton Iteration"};
+                    m_newton_iter = newton_iter;
+                    ++m_frame_newton_iterations;
 
-                    // Reset Alpha
-                    alpha = 1.0;
+                    // 1) Compute animation substep ratio
+                    compute_animation_substep_ratio(newton_iter);
 
-                    // Record Current State x to x_0
-                    m_line_searcher->record_start_point(start_copies);
-                    m_global_vertex_manager->record_start_point(start_copies);
-                    start_copies.launch();
 
-                    if(m_dump_surface->view()[0])
+                    // 2) Collision pairs: iteration 0 uses the active set of the frame
+                    //    start (DCD pass or reused). Later iterations reuse the previous
+                    //    trajectory candidates: they cover the swept segment
+                    //    x_k -> x_k + alpha*dx_k, which contains the accepted position,
+                    //    and the last line-search trial already ran filter_active there.
+
+
+                    // 3) Compute Dynamic Topo Effect Gradient and Hessian => G:Vector3, H:Matrix3x3
+                    //    - Contact Effect
+                    //    - Other DyTopo Effects
+                    //    Contact-independent assembly producers run alongside.
+                    //    The FEM elastic producer may go right after the contact
+                    //    assembly kernels, beside them (prelaunch_ahead()).
+                    m_global_linear_system->prepare_prelaunch(
+                        m_global_dytopo_effect_manager ?
+                            m_global_dytopo_effect_manager->assembly_blocks() :
+                            0);
+                    m_state = SimEngineState::ComputeDyTopoEffect;
+                    compute_dytopo_effect();
+
+
+                    // 4) Solve Global Linear System => dx = A^-1 * b
+                    //    (the solver's iteration count is collected after the line
+                    //    search, whose read-backs have waited for the solve)
+                    m_state = SimEngineState::SolveGlobalLinearSystem;
                     {
-                        dump_global_surface_pre_ccd(newton_iter);
+                        Timer timer{"Solve Global Linear System"};
+                        // the ABD and FEM steps are retrieved by the
+                        // displacement collection below (one kernel each)
+                        m_global_linear_system->solve(true);
                     }
 
-                    bool overlap = overlap_prologue();
-                    if(overlap)
-                        launch_prologue_checks(
-                            m_line_searcher->m_prologue_stream.fork());
 
-                    // Iterations k > 0 keep the trajectory candidates while the
-                    // drift plus this step (at most max |dx| per axis, alpha <= 1)
-                    // stays inside the detection skin; the max |dx| readback is
-                    // shared with the serial velocity tolerance check.
-                    Float axis_max_disp     = 0.0;
-                    bool  reused_candidates = false;
-                    if(newton_iter > 0 && m_global_trajectory_filter)
+                    // 5) Collect Vertex Displacements Globally (their copies
+                    //    run with the line search's start-point copies below,
+                    //    as one kernel)
+                    cuda_tool::CopyBatch start_copies;
+                    m_global_vertex_manager->collect_vertex_displacements(start_copies);
+
+                    // 7) Begin Line Search
+                    m_state = SimEngineState::LineSearch;
                     {
-                        axis_max_disp =
-                            m_global_vertex_manager->compute_axis_max_displacement();
-                        reused_candidates =
-                            reuse_trajectory_candidates(candidate_drift + axis_max_disp);
-                    }
+                        Timer timer{"Line Search"};
 
-                    // The trajectory BVH keeps the topology of the frame start
-                    // and is refitted: iteration 0 requests the rebuild when
-                    // the frame start skipped the DCD pass (see the filter).
-                    bool rebuild_bvh = newton_iter == 0 && reused_active_set;
+                        // Reset Alpha
+                        alpha = 1.0;
 
-                    // Stiff-GIPC design: cap the step with the feasible step
-                    // over the active contact set first, then generate the
-                    // swept-AABB trajectory candidates over the capped step
-                    // (fewer candidates than over the full step). Reused
-                    // candidates cover any step alpha <= 1, so the feasible
-                    // step does not matter to them.
-                    // Once the detection's candidate counts are read back,
-                    // the TOI's stream is forked after the detection's work
-                    // (again after a detection that repeats its read-back).
-                    cudaStream_t toi_stream = nullptr;
-                    auto         fork_toi   = [&]
-                    {
-                        if(overlap)
-                            toi_stream = m_line_searcher->m_prologue_stream.fork();
-                    };
-                    alpha = feasible_step(alpha, overlap);
-                    if(reused_candidates)
-                    {
-                        ++m_frame_trajectory_reuses;
-                    }
-                    else
-                    {
-                        detect_trajectory_candidates(alpha, !rebuild_bvh, fork_toi);
-                        candidate_drift = 0.0;
-                    }
+                        // Record Current State x to x_0
+                        m_line_searcher->record_start_point(start_copies);
+                        m_global_vertex_manager->record_start_point(start_copies);
+                        start_copies.launch();
 
-                    // The TOI runs beside E_0 and the first trial step.
-                    if(overlap)
-                        m_global_trajectory_filter->launch_filter_toi(
-                            alpha,
-                            toi_stream ? toi_stream :
-                                         m_line_searcher->m_prologue_stream.fork());
-
-                    // Compute Current Energy => E_0. Evaluated, it is only
-                    // launched here: E_0 is first compared after the first
-                    // trial's energy, whose read-back waits for it in stream
-                    // order, so the host steps the trial meanwhile.
-                    Float E0         = 0.0;
-                    bool  E0_pending = false;
-                    if(has_trial_energy && trial_energy_substep_ratio == substep_ratio()
-                       && !m_line_searcher->m_report_energy)
-                    {
-                        E0 = trial_energy;
-                    }
-                    else if(!m_line_searcher->m_report_energy)
-                    {
-                        m_line_searcher->launch_initial_energy();
-                        E0_pending = true;
-                    }
-                    else
-                    {
-                        E0 = m_line_searcher->compute_energy(true);  // initial energy
-                    }
-                    auto initial_energy = [&]() -> Float
-                    {
-                        if(std::exchange(E0_pending, false))
-                            E0 = m_line_searcher->initial_energy();
-                        return E0;
-                    };
-
-                    // Overlapped, the first trial steps forward while the TOI
-                    // runs, and the energy producers that read only the stepped
-                    // DOFs are launched beside it. Its contact pairs are
-                    // filtered only once the TOI and the CFL condition keep
-                    // the step: a step beyond the TOI may penetrate, which
-                    // filter_active asserts against.
-                    bool  stepped     = overlap;
-                    Float trial_alpha = alpha;
-                    if(stepped)
-                    {
-                        step_forward(alpha);
-                        m_line_searcher->launch_energy();
-                    }
-
-                    // CCD filter
-                    alpha = filter_toi(alpha, overlap);
-
-                    // CFL Condition (Stiff-GIPC design: the per-step speed cap
-                    // applies only when some trajectory pair actually hits within
-                    // this step; in free flight it must not bite)
-                    if(ccd_alpha < 1.0)
-                        alpha = cfl_condition(alpha);
-                    stepped = stepped && alpha == trial_alpha;
-                    if(stepped)
-                        filter_dcd_candidates(true);
-                    else
-                        m_line_searcher->discard_energy();
-
-                    // Line Search Iteration
-                    const bool tol_converged = tolerance_converged(newton_iter);
-                    const SizeT max_trials   = m_line_searcher->max_iter();
-                    SizeT       line_search_iter = 0;
-                    Float       last_E           = 0.0;
-                    // last rejected trial (alpha, E), for the opt-in refinement
-                    Float rejected_alpha = 0.0;
-                    Float rejected_E     = 0.0;
-                    for(; line_search_iter < max_trials; ++line_search_iter)
-                    {
-                        Timer timer{"Line Search Iteration"};
-                        m_line_search_iter = line_search_iter;
-                        ++m_frame_line_search_trials;
-
-                        // Compute Test Energy:
-                        //  * Step Forward => x = x_0 + alpha * dx
-                        //  * Compute New Energy => E
-                        if(!std::exchange(stepped, false))
-                            step_to_trial(alpha, true);
-
-                        const Float E = m_line_searcher->compute_energy(false);
-                        last_E        = E;
-
-                        // At tolerance, rounding can mask a tiny decrease.
-                        if(tol_converged)
-                            break;
-
-                        // Near a stationary point, evaluating and summing the
-                        // terms can hide the decrease even after backtracking.
-                        // Scale the roundoff budget with the objective so small
-                        // scenes cannot accept a large relative energy increase.
-                        const Float reference = initial_energy();
-                        if(E - reference <= 1e-12 * std::abs(reference))
+                        if(m_dump_surface->view()[0])
                         {
-                            // line_search/cubic_refinement (off by default):
-                            // a backtracked step is tried once more at the
-                            // minimizer of the cubic through E0, the slope
-                            // g.dx and the rejected and accepted trials; the
-                            // lower of the two accepted energies wins.
-                            if(m_line_searcher->cubic_refinement() && rejected_alpha > 0.0
-                               && line_search_iter + 2 < max_trials)
+                            dump_global_surface_pre_ccd(newton_iter);
+                        }
+
+                        bool overlap = overlap_prologue();
+                        if(overlap)
+                            launch_prologue_checks(
+                                m_line_searcher->m_prologue_stream.fork());
+
+                        // Iterations k > 0 keep the trajectory candidates while the
+                        // drift plus this step (at most max |dx| per axis, alpha <= 1)
+                        // stays inside the detection skin; the max |dx| readback is
+                        // shared with the serial velocity tolerance check.
+                        Float axis_max_disp     = 0.0;
+                        bool  reused_candidates = false;
+                        if(newton_iter > 0 && m_global_trajectory_filter)
+                        {
+                            axis_max_disp =
+                                m_global_vertex_manager->compute_axis_max_displacement();
+                            reused_candidates =
+                                reuse_trajectory_candidates(candidate_drift + axis_max_disp);
+                        }
+
+                        // The trajectory BVH keeps the topology of the frame start
+                        // and is refitted: iteration 0 requests the rebuild when
+                        // the frame start skipped the DCD pass (see the filter).
+                        bool rebuild_bvh = newton_iter == 0 && reused_active_set;
+
+                        // Stiff-GIPC design: cap the step with the feasible step
+                        // over the active contact set first, then generate the
+                        // swept-AABB trajectory candidates over the capped step
+                        // (fewer candidates than over the full step). Reused
+                        // candidates cover any step alpha <= 1, so the feasible
+                        // step does not matter to them.
+                        // Once the detection's candidate counts are read back,
+                        // the TOI's stream is forked after the detection's work
+                        // (again after a detection that repeats its read-back).
+                        cudaStream_t toi_stream = nullptr;
+                        auto         fork_toi   = [&]
+                        {
+                            if(overlap)
+                                toi_stream = m_line_searcher->m_prologue_stream.fork();
+                        };
+                        alpha = feasible_step(alpha, overlap);
+                        if(reused_candidates)
+                        {
+                            ++m_frame_trajectory_reuses;
+                        }
+                        else
+                        {
+                            detect_trajectory_candidates(alpha, !rebuild_bvh, fork_toi);
+                            candidate_drift = 0.0;
+                        }
+
+                        // The TOI runs beside E_0 and the first trial step.
+                        if(overlap)
+                            m_global_trajectory_filter->launch_filter_toi(
+                                alpha,
+                                toi_stream ? toi_stream :
+                                             m_line_searcher->m_prologue_stream.fork());
+
+                        // Compute Current Energy => E_0. Evaluated, it is only
+                        // launched here: E_0 is first compared after the first
+                        // trial's energy, whose read-back waits for it in stream
+                        // order, so the host steps the trial meanwhile.
+                        Float E0         = 0.0;
+                        bool  E0_pending = false;
+                        if(has_trial_energy && trial_energy_substep_ratio == substep_ratio()
+                           && !m_line_searcher->m_report_energy)
+                        {
+                            E0 = trial_energy;
+                        }
+                        else if(!m_line_searcher->m_report_energy)
+                        {
+                            m_line_searcher->launch_initial_energy();
+                            E0_pending = true;
+                        }
+                        else
+                        {
+                            E0 = m_line_searcher->compute_energy(true);  // initial energy
+                        }
+                        auto initial_energy = [&]() -> Float
+                        {
+                            if(std::exchange(E0_pending, false))
+                                E0 = m_line_searcher->initial_energy();
+                            return E0;
+                        };
+
+                        // Overlapped, the first trial steps forward while the TOI
+                        // runs, and the energy producers that read only the stepped
+                        // DOFs are launched beside it. Its contact pairs are
+                        // filtered only once the TOI and the CFL condition keep
+                        // the step: a step beyond the TOI may penetrate, which
+                        // filter_active asserts against.
+                        bool  stepped     = overlap;
+                        Float trial_alpha = alpha;
+                        if(stepped)
+                        {
+                            step_forward(alpha);
+                            m_line_searcher->launch_energy();
+                        }
+
+                        // CCD filter
+                        alpha = filter_toi(alpha, overlap);
+
+                        // CFL Condition (Stiff-GIPC design: the per-step speed cap
+                        // applies only when some trajectory pair actually hits within
+                        // this step; in free flight it must not bite)
+                        if(ccd_alpha < 1.0)
+                            alpha = cfl_condition(alpha);
+                        stepped = stepped && alpha == trial_alpha;
+                        if(stepped)
+                            filter_dcd_candidates(true);
+                        else
+                            m_line_searcher->discard_energy();
+
+                        // Line Search Iteration
+                        const bool tol_converged = tolerance_converged(newton_iter);
+                        const SizeT max_trials = m_line_searcher->max_iter();
+                        SizeT       line_search_iter = 0;
+                        Float       last_E           = 0.0;
+                        // last rejected trial (alpha, E), for the opt-in refinement
+                        Float rejected_alpha = 0.0;
+                        Float rejected_E     = 0.0;
+                        for(; line_search_iter < max_trials; ++line_search_iter)
+                        {
+                            Timer timer{"Line Search Iteration"};
+                            m_line_search_iter = line_search_iter;
+                            ++m_frame_line_search_trials;
+
+                            // Compute Test Energy:
+                            //  * Step Forward => x = x_0 + alpha * dx
+                            //  * Compute New Energy => E
+                            if(!std::exchange(stepped, false))
+                                step_to_trial(alpha, true);
+
+                            const Float E = m_line_searcher->compute_energy(false);
+                            last_E = E;
+
+                            // At tolerance, rounding can mask a tiny decrease.
+                            if(tol_converged)
+                                break;
+
+                            // Near a stationary point, evaluating and summing the
+                            // terms can hide the decrease even after backtracking.
+                            // Scale the roundoff budget with the objective so small
+                            // scenes cannot accept a large relative energy increase.
+                            const Float reference = initial_energy();
+                            if(E - reference <= 1e-12 * std::abs(reference))
                             {
-                                Float slope = m_global_linear_system->newton_step_slope();
-                                Float refined_alpha = cubic_line_minimizer(
-                                    initial_energy(), slope, alpha, E, rejected_alpha, rejected_E);
-                                if(refined_alpha > 0.05 * rejected_alpha
-                                   && refined_alpha < rejected_alpha
-                                   && std::abs(refined_alpha - alpha) > 0.25 * alpha)
+                                // line_search/cubic_refinement (off by default):
+                                // a backtracked step is tried once more at the
+                                // minimizer of the cubic through E0, the slope
+                                // g.dx and the rejected and accepted trials; the
+                                // lower of the two accepted energies wins.
+                                if(m_line_searcher->cubic_refinement() && rejected_alpha > 0.0
+                                   && line_search_iter + 2 < max_trials)
                                 {
-                                    ++m_frame_line_search_trials;
-                                    step_to_trial(refined_alpha, true);
-                                    Float refined_E =
-                                        m_line_searcher->compute_energy(false);
-                                    if(refined_E <= E)
+                                    Float slope =
+                                        m_global_linear_system->newton_step_slope();
+                                    Float refined_alpha = cubic_line_minimizer(
+                                        initial_energy(), slope, alpha, E, rejected_alpha, rejected_E);
+                                    if(refined_alpha > 0.05 * rejected_alpha
+                                       && refined_alpha < rejected_alpha
+                                       && std::abs(refined_alpha - alpha) > 0.25 * alpha)
                                     {
-                                        alpha  = refined_alpha;
-                                        last_E = refined_E;
-                                    }
-                                    else
-                                    {
-                                        // Restore the accepted trial and its contact energies.
-                                        step_to_trial(alpha, false);
-                                        last_E = m_line_searcher->compute_energy(false);
+                                        ++m_frame_line_search_trials;
+                                        step_to_trial(refined_alpha, true);
+                                        Float refined_E =
+                                            m_line_searcher->compute_energy(false);
+                                        if(refined_E <= E)
+                                        {
+                                            alpha  = refined_alpha;
+                                            last_E = refined_E;
+                                        }
+                                        else
+                                        {
+                                            // Restore the accepted trial and its contact energies.
+                                            step_to_trial(alpha, false);
+                                            last_E = m_line_searcher->compute_energy(false);
+                                        }
                                     }
                                 }
+                                break;
                             }
+
+                            // Keep alpha paired with the actual trial when the
+                            // budget runs out. Only halve it for another trial.
+                            if(line_search_iter + 1 < max_trials)
+                            {
+                                rejected_alpha = alpha;
+                                rejected_E     = E;
+                                alpha /= 2;
+                            }
+                        }
+
+                        m_frame_linear_solver_iterations +=
+                            m_global_linear_system->last_solve_iterations();
+
+                        // Also finish a pending E0 when a tiny step skipped the
+                        // energy comparison. IPC deliberately keeps the
+                        // last trial on exhaustion, including its contacts and
+                        // energy, and runs the usual Newton stopping checks.
+                        const Float start_E            = initial_energy();
+                        m_frame_last_line_search_alpha = alpha;
+                        if(line_search_iter == max_trials)
+                            report_line_search_limit(alpha, start_E, last_E);
+
+                        // The last trial moved every vertex by at most
+                        // alpha * max |dx| per axis.
+                        if(reused_candidates)
+                            candidate_drift += m_frame_last_line_search_alpha * axis_max_disp;
+
+                        has_trial_energy           = true;
+                        trial_energy               = last_E;
+                        trial_energy_substep_ratio = substep_ratio();
+
+                        // newton/min_iter is a pure hard floor (default 0 = off);
+                        // the semi-implicit Kmin lives in newton/semi_implicit/K_min
+                        const bool si_converged =
+                            semi_implicit_converged(newton_iter, m_frame_last_line_search_alpha);
+                        bool converged = tol_converged || si_converged;
+                        bool terminated = converged && (newton_iter + 1 >= newton_min_iter);
+                        if(terminated)
+                        {
+                            m_frame_converged = ++converged_stages == stage_count;
                             break;
                         }
-
-                        // Keep alpha paired with the actual trial when the
-                        // budget runs out. Only halve it for another trial.
-                        if(line_search_iter + 1 < max_trials)
-                        {
-                            rejected_alpha = alpha;
-                            rejected_E     = E;
-                            alpha /= 2;
-                        }
-                    }
-
-                    m_frame_linear_solver_iterations +=
-                        m_global_linear_system->last_solve_iterations();
-
-                    // Also finish a pending E0 when a tiny step skipped the
-                    // energy comparison. IPC deliberately keeps the
-                    // last trial on exhaustion, including its contacts and
-                    // energy, and runs the usual Newton stopping checks.
-                    const Float start_E            = initial_energy();
-                    m_frame_last_line_search_alpha = alpha;
-                    if(line_search_iter == max_trials)
-                        report_line_search_limit(alpha, start_E, last_E);
-
-                    // The last trial moved every vertex by at most
-                    // alpha * max |dx| per axis.
-                    if(reused_candidates)
-                        candidate_drift += m_frame_last_line_search_alpha * axis_max_disp;
-
-                    has_trial_energy           = true;
-                    trial_energy               = last_E;
-                    trial_energy_substep_ratio = substep_ratio();
-
-                    // newton/min_iter is a pure hard floor (default 0 = off);
-                    // the semi-implicit Kmin lives in newton/semi_implicit/K_min
-                    const bool si_converged =
-                        semi_implicit_converged(newton_iter, m_frame_last_line_search_alpha);
-                    bool converged = tol_converged || si_converged;
-                    bool terminated = converged && (newton_iter + 1 >= newton_min_iter);
-                    if(terminated)
-                    {
-                        m_frame_converged = true;
-                        break;
                     }
                 }
+
+                if(m_time_integrator_manager->scheme().is_last_stage())
+                {
+                    // Record the converged equation state before the velocity update.
+                    record_adjoint_state();
+                    // The positions are those of the last filter_active.
+                    record_active_set();
+                }
+
+                // 5. Update Velocity and integrator history
+                finish_stage();
+
+                // Check Newton Iteration
+                // report warnings or throw exceptions if needed
+                check_newton_iter(newton_iter);
             }
-
-            // Record the converged equation state before the velocity update.
-            record_adjoint_state();
-            // The positions are those of the last filter_active.
-            record_active_set();
-
-            // 5. Update Velocity => v = (x - x_0) / dt
-            m_state = SimEngineState::UpdateVelocity;
-            {
-                Timer timer{"Update Velocity"};
-                m_time_integrator_manager->update_state();
-            }
-
-            // Check Newton Iteration
-            // report warnings or throw exceptions if needed
-            check_newton_iter(newton_iter);
             m_frame_completed = true;
         }
 

@@ -23,20 +23,21 @@
  */
 
 #include <affine_body/affine_body_kinetic.h>
-#include <time_integrator/bdf2_flag.h>
+#include <time_integrator/higher_order_flag.h>
+#include <time_integrator/time_integrator_manager.h>
 
 namespace uipc::backend::cuda
 {
 namespace
 {
-    __global__ void affine_body_bdf2_kinetic_compute_energy_kernel(
+    __global__ void affine_body_higher_order_kinetic_compute_energy_kernel(
         cuda_tool::CBufferView<IndexT>              is_fixed,
         cuda_tool::CBufferView<IndexT>              ext_kinetic,
         cuda_tool::CBufferView<Vector12>            qs,
         cuda_tool::CBufferView<Vector12>            q_tildes,
         cuda_tool::CBufferView<ABDJacobiDyadicMass> masses,
         cuda_tool::BufferView<Float>                Ks,
-        Float                                       inv_beta,
+        Float                                       kinetic_scale,
         int                                         n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -53,11 +54,11 @@ namespace
             const auto& q_tilde = q_tildes(i);
             const auto& M       = masses(i);
             const auto  dq      = q - q_tilde;
-            K                   = (0.5 * inv_beta) * dq.dot(M * dq);
+            K                   = (0.5 * kinetic_scale) * dq.dot(M * dq);
         }
     }
 
-    __global__ void affine_body_bdf2_kinetic_compute_gradient_hessian_kernel(
+    __global__ void affine_body_higher_order_kinetic_compute_gradient_hessian_kernel(
         cuda_tool::CBufferView<IndexT>              is_fixed,
         cuda_tool::CBufferView<Vector12>            qs,
         cuda_tool::CBufferView<Vector12>            q_tildes,
@@ -65,7 +66,7 @@ namespace
         cuda_tool::BufferView<Matrix12x12>          hessians,
         cuda_tool::BufferView<Vector12>             gradients,
         bool                                        gradient_only,
-        Float                                       inv_beta,
+        Float                                       kinetic_scale,
         int                                         n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -76,7 +77,7 @@ namespace
         const auto& q_tilde = q_tildes(i);
 
         auto& G = gradients(i);
-        G       = inv_beta * (M * (q - q_tilde));
+        G       = kinetic_scale * (M * (q - q_tilde));
 
         if(is_fixed(i))
         {
@@ -86,22 +87,22 @@ namespace
         if(gradient_only)
             return;
 
-        hessians(i) = inv_beta * M.to_mat();
+        hessians(i) = kinetic_scale * M.to_mat();
     }
 }  // namespace
 
-class AffineBodyBDF2Kinetic final : public AffineBodyKinetic
+class AffineBodyHigherOrderKinetic final : public AffineBodyKinetic
 {
   public:
-    static constexpr Float beta     = 4.0 / 9.0;  // BDF2 beta coefficient
-    static constexpr Float inv_beta = Float{1} / beta;
+    SimSystemSlot<TimeIntegratorManager> time_integrator_manager;
 
     using AffineBodyKinetic::AffineBodyKinetic;
 
     void do_build(BuildInfo& info) override
     {
-        // need BDF2 flag for BDF2 time integration
-        require<BDF2Flag>();
+        // need the higher-order flag for BDF2, Newmark and SDIRK2
+        require<HigherOrderFlag>();
+        time_integrator_manager = require<TimeIntegratorManager>();
     }
 
     void do_compute_energy(ComputeEnergyInfo& info) override
@@ -109,7 +110,7 @@ class AffineBodyBDF2Kinetic final : public AffineBodyKinetic
         int n = (int)info.qs().size();
         if(n > 0)
         {
-            auto k = affine_body_bdf2_kinetic_compute_energy_kernel;
+            auto k = affine_body_higher_order_kinetic_compute_energy_kernel;
             k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, info.stream()>>>(
                 info.is_fixed().cview(),
                 info.external_kinetic().cview(),
@@ -117,7 +118,7 @@ class AffineBodyBDF2Kinetic final : public AffineBodyKinetic
                 info.q_tildes().cview(),
                 info.masses().cview(),
                 info.energies(),
-                inv_beta,
+                time_integrator_manager->scheme().kinetic_scale(),
                 n);
             CUDA_TOOL_CHECK(cudaGetLastError());
         }
@@ -128,7 +129,7 @@ class AffineBodyBDF2Kinetic final : public AffineBodyKinetic
         int n = (int)info.qs().size();
         if(n > 0)
         {
-            auto k = affine_body_bdf2_kinetic_compute_gradient_hessian_kernel;
+            auto k = affine_body_higher_order_kinetic_compute_gradient_hessian_kernel;
             k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, info.stream()>>>(
                 info.is_fixed().cview(),
                 info.qs().cview(),
@@ -137,12 +138,12 @@ class AffineBodyBDF2Kinetic final : public AffineBodyKinetic
                 info.hessians(),
                 info.gradients(),
                 info.gradient_only(),
-                inv_beta,
+                time_integrator_manager->scheme().kinetic_scale(),
                 n);
             CUDA_TOOL_CHECK(cudaGetLastError());
         }
     }
 };
 
-REGISTER_SIM_SYSTEM(AffineBodyBDF2Kinetic);
+REGISTER_SIM_SYSTEM(AffineBodyHigherOrderKinetic);
 }  // namespace uipc::backend::cuda
