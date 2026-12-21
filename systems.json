@@ -2,9 +2,21 @@
     "features": [
         "core/affine_body_state_accessor",
         "core/contact_system",
-        "core/distance_diagnoser"
+        "core/distance_diagnoser",
+        "core/energy_report"
     ],
     "sim_systems": [
+        {
+            "engine_aware": false,
+            "name": "class uipc::backend::cuda::ABDBDF1Integrator",
+            "strong_deps": [
+                "class uipc::backend::cuda::TimeIntegratorManager",
+                "class uipc::backend::cuda::AffineBodyDynamics",
+                "class uipc::backend::cuda::BDF1Flag"
+            ],
+            "valid": true,
+            "weak_deps": []
+        },
         {
             "engine_aware": false,
             "name": "class uipc::backend::cuda::ABDBDF2State",
@@ -12,9 +24,7 @@
                 "class uipc::backend::cuda::AffineBodyDynamics"
             ],
             "valid": true,
-            "weak_deps": [
-                "class uipc::backend::cuda::HigherOrderFlag"
-            ]
+            "weak_deps": []
         },
         {
             "engine_aware": false,
@@ -36,20 +46,6 @@
             ],
             "valid": true,
             "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::ABDHigherOrderIntegrator",
-            "strong_deps": [
-                "class uipc::backend::cuda::TimeIntegratorManager",
-                "class uipc::backend::cuda::AffineBodyDynamics",
-                "class uipc::backend::cuda::HigherOrderFlag",
-                "class uipc::backend::cuda::ABDBDF2State"
-            ],
-            "valid": true,
-            "weak_deps": [
-                "class uipc::backend::cuda::ContactVelocityFilter"
-            ]
         },
         {
             "engine_aware": false,
@@ -86,6 +82,16 @@
         },
         {
             "engine_aware": false,
+            "name": "class uipc::backend::cuda::AffineBodyBDF1Kinetic",
+            "strong_deps": [
+                "class uipc::backend::cuda::AffineBodyDynamics",
+                "class uipc::backend::cuda::BDF1Flag"
+            ],
+            "valid": true,
+            "weak_deps": []
+        },
+        {
+            "engine_aware": false,
             "name": "class uipc::backend::cuda::AffineBodyBodyReporter",
             "strong_deps": [
                 "class uipc::backend::cuda::GlobalBodyManager",
@@ -113,17 +119,6 @@
         },
         {
             "engine_aware": false,
-            "name": "class uipc::backend::cuda::AffineBodyHigherOrderKinetic",
-            "strong_deps": [
-                "class uipc::backend::cuda::AffineBodyDynamics",
-                "class uipc::backend::cuda::HigherOrderFlag",
-                "class uipc::backend::cuda::TimeIntegratorManager"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
             "name": "class uipc::backend::cuda::AffineBodyStateAccessor",
             "strong_deps": [
                 "class uipc::backend::cuda::AffineBodyDynamics",
@@ -131,9 +126,7 @@
                 "class uipc::backend::cuda::GlobalJointDofManager"
             ],
             "valid": true,
-            "weak_deps": [
-                "class uipc::backend::cuda::HigherOrderFlag"
-            ]
+            "weak_deps": []
         },
         {
             "engine_aware": false,
@@ -160,6 +153,13 @@
         },
         {
             "engine_aware": false,
+            "name": "class uipc::backend::cuda::BDF1Flag",
+            "strong_deps": [],
+            "valid": true,
+            "weak_deps": []
+        },
+        {
+            "engine_aware": false,
             "name": "class uipc::backend::cuda::ContactExporterManager",
             "strong_deps": [],
             "valid": true,
@@ -180,6 +180,7 @@
             "weak_deps": [
                 "class uipc::backend::cuda::FiniteElementVertexReporter",
                 "class uipc::backend::cuda::AffineBodyDynamics",
+                "class uipc::backend::cuda::ABDLinearSubsystem",
                 "class uipc::backend::cuda::AffineBodyVertexReporter",
                 "class uipc::backend::cuda::HalfPlaneVertexReporter"
             ]
@@ -199,7 +200,9 @@
                 "class uipc::backend::cuda::GlobalDyTopoEffectManager"
             ],
             "valid": true,
-            "weak_deps": []
+            "weak_deps": [
+                "class uipc::backend::cuda::GlobalTrajectoryFilter"
+            ]
         },
         {
             "engine_aware": false,
@@ -212,6 +215,15 @@
                 "class uipc::backend::cuda::HalfPlaneVertexReporter",
                 "class uipc::backend::cuda::GlobalTrajectoryFilter",
                 "class uipc::backend::cuda::IPCPipelineFlag"
+            ],
+            "valid": true,
+            "weak_deps": []
+        },
+        {
+            "engine_aware": false,
+            "name": "class uipc::backend::cuda::EnergyReport",
+            "strong_deps": [
+                "class uipc::backend::cuda::LineSearcher"
             ],
             "valid": true,
             "weak_deps": []
@@ -323,13 +335,6 @@
                 "class uipc::backend::cuda::HalfPlane",
                 "class uipc::backend::cuda::HalfPlaneBodyReporter"
             ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::HigherOrderFlag",
-            "strong_deps": [],
             "valid": true,
             "weak_deps": []
         },
@@ -543,9 +548,7 @@
             "name": "class uipc::backend::cuda::TimeIntegratorManager",
             "strong_deps": [],
             "valid": true,
-            "weak_deps": [
-                "class uipc::backend::cuda::HigherOrderFlag"
-            ]
+            "weak_deps": []
         },
         {
             "engine_aware": false,

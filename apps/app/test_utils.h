@@ -18,10 +18,17 @@ class Scene
   public:
     static Json default_config();
     static void dump_config(const Json& config, std::string_view workspace);
+
+    // Apply an optional JSON file on top of config as a merge patch (RFC 7386):
+    // the keys in the file replace those in config, and keys it leaves out
+    // keep their values. The file is the one given by --config <file> on the
+    // command line, or else config.json in folder if it exists. Exits with an
+    // error message if the file cannot be read or the result is not a valid
+    // scene config.
+    static void apply_config_file(Json& config, std::string_view folder, int argc, char** argv);
 };
 
 
 }  // namespace uipc::test
 
 #define UNUSED ::uipc::test::unused +
-

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run every sim_case test in its own process.
 
-The normal `uipc_test_sim_case.exe` run executes all 104 cases in ONE process.
+The normal `uipc_test_sim_case.exe` run executes all 108 cases in ONE process.
 That is the realistic path, but it can hide cross-case pollution of global
 state (static caches, driver/allocator state): a bug that only fires after
 dozens of engines have run. This runner complements it by executing each

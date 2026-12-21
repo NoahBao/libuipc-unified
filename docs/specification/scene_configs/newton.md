@@ -80,7 +80,9 @@ These two parameters are easy to confuse:
 
 Semi-implicit termination is enabled by default with `K_min = 6` and
 `beta_tol = 1e-3`. Set `newton/semi_implicit/enable = 0` to disable this
-additional early-exit criterion.
+additional early-exit criterion. IPC also disables it while the contact
+velocity filter runs (any integrator but `bdf1`, by default), because the
+filter needs the contact forces of a converged solve.
 
 With semi-implicit mode enabled, iterations at or after `K_min` update
 

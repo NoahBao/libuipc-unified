@@ -1,5 +1,6 @@
 #include <contact_system/contact_velocity_filter.h>
 #include <affine_body/affine_body_dynamics.h>
+#include <affine_body/abd_linear_subsystem.h>
 #include <affine_body/affine_body_vertex_reporter.h>
 #include <contact_system/global_contact_manager.h>
 #include <dytopo_effect_system/global_dytopo_effect_manager.h>
@@ -188,45 +189,104 @@ namespace
         inv_masses(i) = w;
     }
 
-    // T (T^T M T)^-1 T^T, where T maps a twist (dp, omega) to dq: the rows of
-    // dA = [omega]x A follow the translation.
+    // (M + stiffness_scale * K)^-1. Fixed and externally driven bodies do not
+    // move.
     __global__ void ContactVelocityFilter_abd_inverse_mass_kernel(
         cuda_tool::CBufferView<ABDJacobiDyadicMass> masses,
         cuda_tool::CBufferView<IndexT>              is_fixed,
         cuda_tool::CBufferView<IndexT>              external_kinetic,
-        cuda_tool::CBufferView<Vector12>            qs,
+        cuda_tool::CBufferView<Matrix12x12>         shape_hessians,
+        Float                                       stiffness_scale,
         cuda_tool::BufferView<Matrix12x12>          inv_masses,
         int                                         n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
         if(i >= n)
             return;
-        // The inertia of an externally driven body is not known here.
         if(is_fixed(i) || external_kinetic(i))
         {
             inv_masses(i).setZero();
             return;
         }
-        const Vector12&      q = qs(i);
-        Matrix<Float, 12, 6> T = Matrix<Float, 12, 6>::Zero();
-        for(int c = 0; c < 3; ++c)
+        Matrix12x12 M = masses(i).to_mat();
+        if(stiffness_scale > 0.0 && shape_hessians.size())
+            M += stiffness_scale * shape_hessians(i);
+        // A flat body has no mass along its normal in A. No impulse acts on
+        // that direction either.
+        const Float trace = M.trace();
+        for(int c = 3; c < 12; ++c)
+            M(c, c) += 1e-12 * trace;
+        inv_masses(i) = cuda_tool::eigen::inverse(M);
+    }
+
+    // The filter sees an affine body through P = (M + stiffness_scale * K)^-1.
+    // slow_maps = P M takes a velocity to the part the body follows over a
+    // step, which drops the stiff shape vibration; filter_inv_masses = P M P
+    // is the response of that part to an impulse.
+    __global__ void ContactVelocityFilter_abd_slow_kernel(
+        cuda_tool::CBufferView<ABDJacobiDyadicMass> masses,
+        cuda_tool::CBufferView<Matrix12x12>         inv_masses,
+        bool                                        naive,
+        cuda_tool::BufferView<Matrix12x12>          slow_maps,
+        cuda_tool::BufferView<Matrix12x12>          filter_inv_masses,
+        int                                         n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        // The naive filter reads the whole velocity.
+        if(naive)
         {
-            T(c, c) = 1.0;
-            // dA(a, j) = omega(b) A(d, j) - omega(d) A(b, j), (a, b, d) cyclic
-            const int a = c, b = (c + 1) % 3, d = (c + 2) % 3;
-            for(int j = 0; j < 3; ++j)
-            {
-                T(3 + 3 * a + j, 3 + b) = q(3 + 3 * d + j);
-                T(3 + 3 * a + j, 3 + d) = -q(3 + 3 * b + j);
-            }
+            slow_maps(i)         = Matrix12x12::Identity();
+            filter_inv_masses(i) = inv_masses(i);
+            return;
         }
-        const Matrix12x12 M = masses(i).to_mat();
-        Matrix6x6         A = T.transpose() * M * T;
-        // A thin body can have no inertia about one axis.
-        Float inertia = A(3, 3) + A(4, 4) + A(5, 5);
-        for(int c = 3; c < 6; ++c)
-            A(c, c) += 1e-10 * inertia;
-        inv_masses(i) = T * cuda_tool::eigen::inverse(A) * T.transpose();
+        const Matrix12x12 S  = inv_masses(i) * masses(i).to_mat();
+        slow_maps(i)         = S;
+        filter_inv_masses(i) = S * inv_masses(i);
+    }
+
+    // The start velocity with gravity for one step, for bodies that move.
+    __global__ void ContactVelocityFilter_fem_predict_kernel(
+        cuda_tool::CBufferView<Vector3> inv_masses,
+        cuda_tool::CBufferView<Vector3> start_vs,
+        Vector3                         gravity_step,
+        cuda_tool::BufferView<Vector3>  dst,
+        int                             n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        dst(i) = start_vs(i);
+        if(inv_masses(i).squaredNorm() > 0.0)
+            dst(i) += gravity_step;
+    }
+
+    __global__ void ContactVelocityFilter_abd_predict_kernel(
+        cuda_tool::CBufferView<Matrix12x12> inv_masses,
+        cuda_tool::CBufferView<Vector12>    start_vs,
+        Vector3                             gravity_step,
+        cuda_tool::BufferView<Vector12>     dst,
+        int                                 n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        dst(i) = start_vs(i);
+        if(inv_masses(i)(0, 0) > 0.0)
+            dst(i).segment<3>(0) += gravity_step;
+    }
+
+    // dst = maps * src
+    __global__ void ContactVelocityFilter_abd_map_kernel(cuda_tool::CBufferView<Matrix12x12> maps,
+                                                         cuda_tool::CBufferView<Vector12> src,
+                                                         cuda_tool::BufferView<Vector12> dst,
+                                                         int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        dst(i) = maps(i) * src(i);
     }
 
     __global__ void ContactVelocityFilter_assemble_rows_kernel(
@@ -476,6 +536,8 @@ namespace
         cuda_tool::CBufferView<Vector3>        fem_contact_vs,
         cuda_tool::CBufferView<Vector12>       abd_contact_vs,
         Float                                  restitution,
+        bool                                   naive,
+        Float                                  rest_speed,
         cuda_tool::BufferView<ContactRow>      rows,
         int                                    n)
     {
@@ -549,6 +611,19 @@ namespace
         Float   w_t = 0.5 * (a + c) + sqrt(0.25 * (a - c) * (a - c) + b * b);
         row.inv_tangent_mobility = w_t > 0.0 ? 1.0 / w_t : 0.0;
 
+        if(naive)
+        {
+            // The conventional rule: reflect the approach predicted from the
+            // start of the step (start velocities with gravity for one step),
+            // and do not rebound below a resting speed. No starting impulse.
+            const Float approach = -normal.dot(
+                relative_velocity(bodies, contact, row, fem_start_vs, abd_start_vs));
+            row.target_velocity = approach > rest_speed ? restitution * approach : 0.0;
+            row.normal_impulse  = 0.0;
+            row.tangent_impulse = Vector3::Zero();
+            return;
+        }
+
         // The energy change of the contact response u_c, evaluated for an
         // impact at the start and at the end of the step.
         const Float u_n = normal.dot(
@@ -575,6 +650,7 @@ namespace
         cuda_tool::CBufferView<ContactImpulse> contacts,
         cuda_tool::CBufferView<Vector3>        fem_vs,
         cuda_tool::CBufferView<Vector12>       abd_vs,
+        bool                                   naive,
         cuda_tool::BufferView<ContactRow>      rows,
         cuda_tool::BufferView<Vector3>         fem_js,
         cuda_tool::BufferView<Vector12>        abd_js,
@@ -588,14 +664,17 @@ namespace
 
         Vector3 u = relative_velocity(bodies, contact, row, fem_vs, abd_vs);
 
-        // Normal update. A contact cannot pull, so the total stays >= 0.
+        // Normal update. A contact cannot pull, so the total stays >= 0. The
+        // conventional (naive) filter sets the normal velocity either way.
         const Float old_normal = row.normal_impulse;
         row.normal_impulse =
-            max(0.0, old_normal + (row.target_velocity - row.normal.dot(u)) * row.inv_normal_mobility);
+            old_normal + (row.target_velocity - row.normal.dot(u)) * row.inv_normal_mobility;
+        if(!naive)
+            row.normal_impulse = max(0.0, row.normal_impulse);
         Vector3 impulse = (row.normal_impulse - old_normal) * row.normal;
 
         // Tangential update against the whole normal impulse of the step.
-        if(row.state == RowState::Loaded)
+        if(row.state == RowState::Loaded && !naive)
         {
             u += row.mobility * impulse;
             const Vector3 u_t = u - row.normal.dot(u) * row.normal;
@@ -684,6 +763,7 @@ void ContactVelocityFilter::do_build()
     m_fem                     = find<FiniteElementMethod>();
     m_fem_vertices            = find<FiniteElementVertexReporter>();
     m_abd                     = find<AffineBodyDynamics>();
+    m_abd_linear              = find<ABDLinearSubsystem>();
     m_abd_vertices            = find<AffineBodyVertexReporter>();
     m_half_plane_vertices     = find<HalfPlaneVertexReporter>();
 
@@ -692,6 +772,15 @@ void ContactVelocityFilter::do_build()
         config.find<Float>("integrator/velocity_filter/restitution")->view()[0];
     m_sweep_count = config.find<IndexT>("integrator/velocity_filter/sweeps")->view()[0];
     m_friction_enabled = config.find<IndexT>("contact/friction/enable")->view()[0];
+    m_naive = config.find<std::string>("integrator/mode")->view()[0] == "naive";
+    m_mass_only =
+        config.find<std::string>("integrator/velocity_filter/affine_mass")->view()[0] == "mass";
+    m_gravity = config.find<Vector3>("gravity")->view()[0];
+}
+
+bool ContactVelocityFilter::naive() const noexcept
+{
+    return m_naive;
 }
 
 void ContactVelocityFilter::assemble_rows(const ContactRowInfo& info,
@@ -757,7 +846,8 @@ void ContactVelocityFilter::scatter_impulses(const cuda_tool::DeviceBuffer<Conta
 
 void ContactVelocityFilter::apply_impulses(Float scale,
                                            cuda_tool::BufferView<Vector3> fem_values,
-                                           cuda_tool::BufferView<Vector12> abd_values)
+                                           cuda_tool::BufferView<Vector12> abd_values,
+                                           bool history)
 {
     launch(ContactVelocityFilter_fem_apply_kernel,
            fem_values.size(),
@@ -767,10 +857,28 @@ void ContactVelocityFilter::apply_impulses(Float scale,
            fem_values);
     launch(ContactVelocityFilter_abd_apply_kernel,
            abd_values.size(),
-           m_abd_inv_masses.cview(),
+           history ? m_abd_history_inv_masses.cview() : m_abd_inv_masses.cview(),
            m_abd_impulses.cview(),
            scale,
            abd_values);
+}
+
+void ContactVelocityFilter::add_to_total()
+{
+    launch(ContactVelocityFilter_combine_kernel<Vector3>,
+           m_fem_total_impulses.size(),
+           1.0,
+           m_fem_total_impulses.cview(),
+           1.0,
+           m_fem_impulses.cview(),
+           m_fem_total_impulses.view());
+    launch(ContactVelocityFilter_combine_kernel<Vector12>,
+           m_abd_total_impulses.size(),
+           1.0,
+           m_abd_total_impulses.cview(),
+           1.0,
+           m_abd_impulses.cview(),
+           m_abd_total_impulses.view());
 }
 
 void ContactVelocityFilter::compute_inverse_masses()
@@ -779,6 +887,7 @@ void ContactVelocityFilter::compute_inverse_masses()
     const SizeT abd_count = m_abd ? m_abd->qs().size() : 0;
     loose_resize(m_fem_inv_masses, fem_count);
     loose_resize(m_abd_inv_masses, abd_count);
+    loose_resize(m_abd_history_inv_masses, abd_count);
     loose_resize(m_fem_impulses, fem_count);
     loose_resize(m_abd_impulses, abd_count);
     loose_resize(m_fem_contact_xs, fem_count);
@@ -792,14 +901,42 @@ void ContactVelocityFilter::compute_inverse_masses()
                m_fem->is_fixed().cview(),
                m_fem->fixed_dofs(),
                m_fem_inv_masses.view());
-    if(abd_count > 0)
+    if(abd_count == 0)
+        return;
+
+    // The shape Hessian carries h^2, the stage problem tau^2. With
+    // affine_mass "mass" the body answers through M alone.
+    const auto& scheme = m_time_integrator_manager->scheme();
+    const Float stiffness_scale = m_mass_only ? 0.0 : 1.0 / scheme.kinetic_scale();
+    auto shape_hessians = m_abd_linear ? m_abd_linear->shape_hessians() :
+                                         cuda_tool::CBufferView<Matrix12x12>{};
+    auto inverse_masses = [&](Float scale, cuda_tool::BufferView<Matrix12x12> dst)
+    {
         launch(ContactVelocityFilter_abd_inverse_mass_kernel,
                abd_count,
                m_abd->body_masses().cview(),
                m_abd->body_is_fixed().cview(),
                m_abd->body_external_kinetic().cview(),
-               m_abd->qs().cview(),
-               m_abd_inv_masses.view());
+               shape_hessians,
+               scale,
+               dst);
+    };
+    inverse_masses(stiffness_scale, m_abd_inv_masses.view());
+    loose_resize(m_abd_slow_maps, abd_count);
+    loose_resize(m_abd_filter_inv_masses, abd_count);
+    launch(ContactVelocityFilter_abd_slow_kernel,
+           abd_count,
+           m_abd->body_masses().cview(),
+           m_abd_inv_masses.cview(),
+           m_naive,
+           m_abd_slow_maps.view(),
+           m_abd_filter_inv_masses.view());
+    // A sustained contact force is balanced by the shape forces, which stay in
+    // the history only if the history removes the contact's whole response.
+    // BDF2 moves its saved positions by that response, which must then be the
+    // one the shape stiffness allows.
+    const bool bdf2 = scheme.type == IntegratorType::BDF2;
+    inverse_masses(bdf2 ? stiffness_scale : 0.0, m_abd_history_inv_masses.view());
 }
 
 void ContactVelocityFilter::accumulate_stage()
@@ -837,7 +974,7 @@ void ContactVelocityFilter::accumulate_stage()
     scatter_impulses(m_frictions);
     m_fem_contact_xs.view().fill(Vector3::Zero());
     m_abd_contact_xs.view().fill(Vector12::Zero());
-    apply_impulses(scheme.tau(), m_fem_contact_xs.view(), m_abd_contact_xs.view());
+    apply_impulses(scheme.tau(), m_fem_contact_xs.view(), m_abd_contact_xs.view(), true);
 }
 
 void ContactVelocityFilter::sort_row_keys()
@@ -859,8 +996,9 @@ void ContactVelocityFilter::match_rows()
     const auto bodies = make_bodies(m_fem_vertices, m_abd, m_abd_vertices);
 
     // append the first stage
-    m_last_stage_count      = m_contacts.size();
-    const SizeT first_count = m_first_contacts.size();
+    m_last_stage_count = m_contacts.size();
+    // The naive filter knows only the contacts of the last solve.
+    const SizeT first_count = m_naive ? 0 : m_first_contacts.size();
     const SizeT count       = m_last_stage_count + first_count;
     if(first_count > 0)
     {
@@ -928,29 +1066,64 @@ void ContactVelocityFilter::filter_velocity()
         fem_vs = m_fem->m_impl.vs.view();
     if(m_abd)
         abd_vs = m_abd->m_impl.body_id_to_q_v.view();
-    auto combine = [&](Float a, Float b, bool add_velocity)
-    {
-        auto fem_c = m_fem_contact_vs.view();
-        auto abd_c = m_abd_contact_vs.view();
-        launch(ContactVelocityFilter_combine_kernel<Vector3>,
-               fem_c.size(),
-               a,
-               add_velocity ? fem_c.cview() : m_fem_contact_xs.cview(),
-               b,
-               fem_vs.cview(),
-               fem_c);
-        launch(ContactVelocityFilter_combine_kernel<Vector12>,
-               abd_c.size(),
-               a,
-               add_velocity ? abd_c.cview() : m_abd_contact_xs.cview(),
-               b,
-               abd_vs.cview(),
-               abd_c);
-    };
-    // the direct contact part of the mapped velocity
-    combine(1.0 / m_time_integrator_manager->scheme().tau(), 0.0, false);
+
+    // The impulse buffers hold the contact impulses of the solve: the direct
+    // contact part of the mapped velocity, for the restitution target.
+    copy(m_fem_total_impulses, m_fem_impulses.cview());
+    copy(m_abd_total_impulses, m_abd_impulses.cview());
+    m_fem_contact_vs.view().fill(Vector3::Zero());
+    m_abd_contact_vs.view().fill(Vector12::Zero());
+    apply_impulses(1.0, m_fem_contact_vs.view(), m_abd_contact_vs.view());
 
     match_rows();
+
+    // The rows see the affine bodies through their slow velocities.
+    auto to_slow = [&](cuda_tool::CBufferView<Vector12>   src,
+                       cuda_tool::DeviceBuffer<Vector12>& dst)
+    {
+        loose_resize(dst, src.size());
+        launch(ContactVelocityFilter_abd_map_kernel,
+               src.size(),
+               m_abd_slow_maps.cview(),
+               src,
+               dst.view());
+    };
+    if(m_naive)
+    {
+        // The conventional target reads the start velocity with gravity.
+        const Float   h            = m_time_integrator_manager->scheme().h;
+        const Vector3 gravity_step = h * m_gravity;
+        loose_resize(m_fem_predicted_vs, m_fem_start_vs.size());
+        launch(ContactVelocityFilter_fem_predict_kernel,
+               m_fem_start_vs.size(),
+               m_fem_inv_masses.cview(),
+               m_fem_start_vs.cview(),
+               gravity_step,
+               m_fem_predicted_vs.view());
+        loose_resize(m_abd_predicted_vs, m_abd_start_vs.size());
+        launch(ContactVelocityFilter_abd_predict_kernel,
+               m_abd_start_vs.size(),
+               m_abd_inv_masses.cview(),
+               m_abd_start_vs.cview(),
+               gravity_step,
+               m_abd_predicted_vs.view());
+        // no correction of the solve's friction
+        clear_impulses();
+    }
+    to_slow(m_naive ? m_abd_predicted_vs.cview() : m_abd_start_vs.cview(), m_abd_slow_start_vs);
+    to_slow(abd_vs.cview(), m_abd_slow_vs);
+    to_slow(m_abd_contact_vs.cview(), m_abd_slow_contact_vs);
+    // the impulse buffers to the velocities and to the slow velocities
+    auto apply_filter_impulses = [&]
+    {
+        apply_impulses(1.0, fem_vs, abd_vs);
+        launch(ContactVelocityFilter_abd_apply_kernel,
+               m_abd_slow_vs.size(),
+               m_abd_filter_inv_masses.cview(),
+               m_abd_impulses.cview(),
+               1.0,
+               m_abd_slow_vs.view());
+    };
 
     const SizeT count = m_contacts.size();
     loose_resize(m_row_counts, m_fem_impulses.size() + m_abd_impulses.size());
@@ -967,20 +1140,21 @@ void ContactVelocityFilter::filter_velocity()
            m_contacts.cview(),
            m_row_counts.cview(),
            m_fem_inv_masses.cview(),
-           m_abd_inv_masses.cview(),
-           m_fem_start_vs.cview(),
-           m_abd_start_vs.cview(),
+           m_abd_filter_inv_masses.cview(),
+           m_naive ? m_fem_predicted_vs.cview() : m_fem_start_vs.cview(),
+           m_abd_slow_start_vs.cview(),
            fem_vs.cview(),
-           abd_vs.cview(),
+           m_abd_slow_vs.cview(),
            m_fem_contact_vs.cview(),
-           m_abd_contact_vs.cview(),
+           m_abd_slow_contact_vs.cview(),
            m_restitution,
+           m_naive,
+           2.0 * m_gravity.norm() * m_time_integrator_manager->scheme().h,
            m_rows.view());
 
-    // The accepted contact velocity is the direct part plus the change made
-    // below: subtract the mapped velocity now and add the filtered one after.
-    combine(1.0, -1.0, true);
-    apply_impulses(1.0, fem_vs, abd_vs);
+    // the removed friction, then the sweeps
+    apply_filter_impulses();
+    add_to_total();
     for(IndexT i = 0; i < m_sweep_count && count > 0; ++i)
     {
         clear_impulses();
@@ -989,22 +1163,34 @@ void ContactVelocityFilter::filter_velocity()
                bodies,
                m_contacts.cview(),
                fem_vs.cview(),
-               abd_vs.cview(),
+               m_abd_slow_vs.cview(),
+               m_naive,
                m_rows.view(),
                m_fem_impulses.view(),
                m_abd_impulses.view());
-        apply_impulses(1.0, fem_vs, abd_vs);
+        apply_filter_impulses();
+        add_to_total();
     }
-    combine(1.0, 1.0, true);
+
+    // the contact velocity change of the history
+    copy(m_fem_impulses, m_fem_total_impulses.cview());
+    copy(m_abd_impulses, m_abd_total_impulses.cview());
+    m_fem_contact_vs.view().fill(Vector3::Zero());
+    m_abd_contact_vs.view().fill(Vector12::Zero());
+    apply_impulses(1.0, m_fem_contact_vs.view(), m_abd_contact_vs.view(), true);
 }
 
 cuda_tool::CBufferView<Vector3> ContactVelocityFilter::fem_contact_displacements() const noexcept
 {
+    if(m_naive)
+        return {};
     return m_fem_contact_xs.view();
 }
 
 cuda_tool::CBufferView<Vector12> ContactVelocityFilter::abd_contact_displacements() const noexcept
 {
+    if(m_naive)
+        return {};
     return m_abd_contact_xs.view();
 }
 

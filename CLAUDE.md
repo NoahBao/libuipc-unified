@@ -92,7 +92,7 @@ Tests are organized under `apps/tests/`:
 - `sim_case/` - Full simulation scenarios
 
 Test executables are named `uipc_test_<name>` via the `uipc_add_test()` CMake function.
-Keep the 104-case `uipc.sim_case` single-process aggregate for global-state
+Keep the 108-case `uipc.sim_case` single-process aggregate for global-state
 pollution coverage. Use `scripts/run_sim_case_isolated.py` for fresh-process
 manifests/shards and `scripts/run_benchmark.py` for registered performance
 scenes.

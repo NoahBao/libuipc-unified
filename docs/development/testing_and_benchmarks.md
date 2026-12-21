@@ -7,7 +7,7 @@ meaningful only with recorded software and hardware context.
 ## Native test layers
 
 CMake registers each Catch2 executable as one aggregate CTest test. The
-`uipc.sim_case` aggregate runs all 104 simulation cases in a single process and
+`uipc.sim_case` aggregate runs all 108 simulation cases in a single process and
 must remain part of final validation: it exposes accidental process-global
 state that fresh-process tests cannot detect.
 

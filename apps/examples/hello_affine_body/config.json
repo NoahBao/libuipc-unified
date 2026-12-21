@@ -1,0 +1,10 @@
+{
+    "integrator": {
+        "type": "bdf1",
+        "mode": "naive",
+        "velocity_filter": {
+            "affine_mass": "mass",
+            "restitution": 0.5
+        }
+    }
+}

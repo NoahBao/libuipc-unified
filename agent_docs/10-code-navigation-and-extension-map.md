@@ -185,7 +185,7 @@ snapshot time.
 |---|---|---|
 | core lifecycle/config | `uipc_test_core`, strict config test | representative sim cases on both `ipc` and `al-ipc` |
 | geometry/attributes/IO | owning `uipc_test_geometry` or `uipc_test_core` filter | serialization round trip + Python binding test |
-| constitution/constraint | focused algebra/apply test + one sim case | isolated 104-case suite, then full single-process suite |
+| constitution/constraint | focused algebra/apply test + one sim case | isolated 108-case suite, then full single-process suite |
 | CUDA system/kernel | owning CUDA test + smallest sim case | `scripts/run_sim_case_isolated.py`, full suite, sanitizer/profiler as appropriate |
 | Python binding/helper | focused `pytest python/tests/...` | clean-wheel smoke that constructs `Engine("cuda", ...)` |
 | docs/API pages | local link check + full MkDoxy build | GitHub docs workflow artifact/site smoke |

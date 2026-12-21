@@ -43,7 +43,7 @@ For the optional differentiable pipeline in this branch, start with the
   `scripts/symbol_calculation/` notebooks, while other models use handwritten or
   ported analytic derivatives; header count is not model count (doc 04).
 - Dual build systems: CMake (primary) + XMake (backup); dual APIs: C++ + Python (pybind11, PyPI package name `pyuipc`).
-- Tests: Catch2 (`apps/tests/`, including 104 isolated sim cases) + pytest
+- Tests: Catch2 (`apps/tests/`, including 108 isolated sim cases) + pytest
   (`python/tests/`, 24 tracked files) + repository/Blender helper tests. Parametrized
   runtime counts are not source-function counts; see doc 14 for dated results.
 

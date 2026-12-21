@@ -119,6 +119,31 @@ Do not use `scene.config().create(...)` as an application metadata store.
 Unregistered values have no backend consumer; attach custom attributes to the
 appropriate geometry instead.
 
+### Changing the C++ examples' settings without recompiling
+
+The `wrecking_ball` and `hello_affine_body` examples apply a JSON file on top of
+the settings in their `main.cpp`. They read `config.json` from the example's
+source folder (for example `apps/examples/wrecking_ball/config.json`), or the
+file named by `--config <file>` on the command line. Keys in the file replace
+the ones in `main.cpp`, and keys it leaves out keep their values. The file may
+contain `//` comments:
+
+```json
+{
+    // Settings for this run only.
+    "integrator": { "type": "sdirk2" },
+    "contact": { "d_hat": 0.005 },
+    "gravity": [[0.0], [-9.8], [0.0]]
+}
+```
+
+Write vectors as columns, as `gravity` is above. The example prints the file it
+applied, and `wrecking_ball` saves the resulting settings as `config.json` in
+its output folder. An unknown key, an invalid value or an unreadable file stops
+the example with an error that names the file. Without a file the example runs
+with the settings in its `main.cpp`. The C++ helper is
+`uipc::test::Scene::apply_config_file` in `apps/app/test_utils.h`.
+
 ## Types and units
 
 - Flags accept `False` and `True` as well as the integers `0` and `1`.
@@ -145,9 +170,11 @@ appropriate geometry instead.
 | `dt` | float, s | `0.01` | finite, `> 0` | Time represented by one call to `world.advance()`. |
 | `gravity` | Vector3, m/s² | `[0, -9.8, 0]` | finite components | Global acceleration applied to dynamic bodies and FEM vertices. |
 | `integrator/type` | string | `"bdf1"` | `"bdf1"`, `"bdf2"`, `"newmark"`, `"sdirk2"` | Time integrator, see below. Start with BDF1; the others are second-order accurate in smooth motion and damp it less. |
+| `integrator/mode` | string | `"unified"` | `"unified"`, `"naive"` | How the higher-order integrators treat forces and contacts, see [naive mode](#naive-mode). Keep `"unified"`; `"naive"` is for comparisons. |
 | `integrator/velocity_filter/mode` | string | `"auto"` | `"auto"`, `"on"`, `"off"` | Contact velocity filter, see below. `"auto"` enables it for every integrator but BDF1, and for BDF1 when the restitution is positive. |
 | `integrator/velocity_filter/restitution` | float | `0` | `[0, 1]` | Coefficient of restitution of all contacts. Used only while the filter is enabled. |
 | `integrator/velocity_filter/sweeps` | integer | `16` | `>= 1` | Parallel sweeps of the filter over all contacts per frame. Stacks and large impacts converge better with more sweeps. |
+| `integrator/velocity_filter/affine_mass` | string | `"mass_and_stiffness"` | `"mass_and_stiffness"`, `"mass"` | Matrix through which an affine body responds to the filter's impulses. `"mass_and_stiffness"` uses the matrix of the position solve, `M + tau^2 K` (`dt^2` in naive mode), so a stiff body responds rigidly. `"mass"` uses `M` alone: the filter can then reach its target velocity at a contact by setting the body's shape in motion instead of moving the whole body, which takes far less energy. A stiff body's position solve damps that shape motion within a frame, so the body keeps little of the restitution. The filter also reads the whole velocity, including stiff shape vibration. FEM vertices always use their mass. |
 | `cfl/enable` | flag | `0` | `0`, `1` | Enables the contact-system CFL step filter. This is an advanced/experimental high-speed-contact control; leave it off unless a scene has been diagnosed to need it. |
 
 Every integrator solves the same kind of position problem,
@@ -167,7 +194,10 @@ step (`a` is the external acceleration, `xi = 1 - 1/sqrt(2)`):
   twice as much. Newton and line-search counts in the frame statistics are the
   sums over both. `newton/max_iter` limits each of them.
 - `newmark` is the average-acceleration method. It does not damp smooth motion,
-  so stiff materials can keep ringing. Prefer `bdf2` or `sdirk2` for them.
+  so stiff materials can keep ringing. Prefer `bdf2` or `sdirk2` for them, and
+  for scenes with many lasting contacts between affine bodies, where `newmark`
+  can gain energy until it diverges. Watch the `total` column of an
+  `EnergyRecorder` when you try it.
 - `bdf2` and `newmark` take one BDF1 step when they have no history: in the
   first frame and after an external state write. They require a constant `dt`
   otherwise. Checkpoint recovery uses the saved history.
@@ -178,6 +208,37 @@ The affine predictor adds the acceleration from applied body forces to gravity.
 For a FEM vertex with a world-axis `fixed_dofs` mask, locked components of
 the predicted position stay at their current values and have zero step-end
 velocity. Free components use the ordinary update of the integrator.
+
+### Naive mode
+
+With `integrator/mode = "naive"`, every integrator keeps its update rules from
+the table above, but none of the corrections that make them work with contact
+and elastic forces:
+
+- The forces of each stage keep the factor `dt^2` of the potentials instead of
+  `tau^2`: the position problem is `M (x - x_tilde) / dt^2 = f(x)`, while the
+  velocity is still `(x - x_bar) / tau`. Materials then act stiffer by
+  `(dt / tau)^2`: 9/4 with `bdf2`, 4 with `newmark`, about 11.7 per `sdirk2`
+  stage. `bdf1` is unchanged.
+- The velocity filter is the conventional one. After the last solve it sets
+  the normal relative velocity of every contact loaded in that solve to
+  `restitution` times the approach speed predicted from the start of the
+  frame (start velocities plus gravity for one frame), or to zero when that
+  speed is below `2 |gravity| dt`. It may pull a contact, it does not correct
+  friction (the position solve applies it), and an affine body answers
+  through the matrix of its solve, so a stiff body responds rigidly
+  (`integrator/velocity_filter/affine_mass = "mass"` uses the mass alone).
+  `integrator/velocity_filter/mode` and `restitution` apply as in unified
+  mode; `"auto"` turns the filter on for every integrator but `bdf1`.
+- No history is corrected: `bdf2` keeps the pre-impact state, `newmark`
+  carries the contact into its next acceleration, and `sdirk2` carries a
+  first-stage contact into its second stage. With the filter off, the
+  higher-order integrators rebound even at zero restitution; with it on,
+  they can gain energy at positive restitution.
+- `newton/semi_implicit` keeps its setting.
+
+This is the plain substitution of the update rules into a backward Euler
+solver, for comparisons with `"unified"`. Use `"unified"` for simulations.
 
 ### Contact velocity filter
 
@@ -197,11 +258,23 @@ It works with the `ipc` and `al-ipc` contact constitutions. With `al-ipc`,
 keep `contact/d_hat` small against the distance a body moves per frame: the
 solver restores a gap of `d_hat` within one solve, and the shorter effective
 step of the higher-order integrators turns that into a larger exit speed. Its
-friction is also less accurate than that of `ipc`. Affine bodies
-answer an impulse with their rigid motion. Joints and other constraints are not
+friction is also less accurate than that of `ipc`. An affine body answers an
+impulse through its mass and shape stiffness: rigidly if `kappa` is high, also
+by deforming if it is low. In the same way, the filter judges whether such a
+body approaches a contact by how it moves over a frame, so a fast vibration of
+a stiff body does not count as an approach. Joints and other constraints are not
 part of the filter, so an impact on a jointed body reaches the other bodies of
 the joint through the position solve of the next frame. With `"off"`, a higher-order
 integrator rebounds from contacts by an amount that depends on `dt`.
+
+The filter takes the contact impulses of a frame from the contact forces at the
+end of the solve. These match the change of momentum only when the solve has
+converged, so with the `ipc` constitution the filter turns off
+`newton/semi_implicit`, and every solve runs until its tolerance checks pass.
+In contact-dense scenes this costs more Newton iterations per frame: in
+`wrecking_ball` with `bdf2` and `d_hat = 0.005`, 11.9 instead of 7.3. With the
+early exit, a collision there gave the filter contact impulses a thousand
+times the momentum change, and threw a cube out of the scene.
 
 ## Newton solve
 
@@ -214,7 +287,7 @@ integrator rebounds from contacts by an amount that depends on `dt`.
 | `newton/velocity_tol_relative` | float | `0.0` | `> 0` enables; `<= 0` disables | Scene-relative override. Effective velocity tolerance becomes `value * rest_scene_bbox_diagonal`. |
 | `newton/ccd_tol` | float | `1.0` | `(0, 1]` | Newton convergence additionally requires the latest CCD step fraction to be at least this value. |
 | `newton/transrate_tol` | float, 1/s | `0.1` | `>= 0` | ABD transform-rate tolerance. The per-step threshold is `transrate_tol * dt`; irrelevant when no affine bodies exist. |
-| `newton/semi_implicit/enable` | flag | `1` | `0`, `1` | Enables cumulative-step termination in IPC and the configured `K_min` delay in AL-IPC. |
+| `newton/semi_implicit/enable` | flag | `1` | `0`, `1` | Enables cumulative-step termination in IPC and the configured `K_min` delay in AL-IPC. IPC ignores it while the [contact velocity filter](#contact-velocity-filter) runs. |
 | `newton/semi_implicit/beta_tol` | float | `1e-3` | `[0, 1]` | Standard IPC early-exit threshold for accumulated beta. AL-IPC uses `contact/al-ipc/toi_threshold` instead. |
 | `newton/semi_implicit/K_min` | integer | `6` | `>= 0` | Delays cumulative-progress attenuation until the configured step count. It is not a hard ordinary-Newton floor in IPC; in AL-IPC it prevents safe-path termination before that many completed outer steps. Values below `1` are treated as `1` by AL-IPC. |
 

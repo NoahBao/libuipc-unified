@@ -44,7 +44,9 @@ void SimEngine::finish_stage()
     {
         Timer timer{"Filter Contact Velocity"};
         m_contact_velocity_filter->filter_velocity();
-        integrators.correct_history();
+        // The naive (conventional) filter leaves the history as it is.
+        if(!m_contact_velocity_filter->naive())
+            integrators.correct_history();
     }
 }
 

@@ -80,6 +80,12 @@ static SceneConfigContract make_scene_config_contract()
         "Select the time integrator. sdirk2 solves two position problems per frame, the others one.",
         {"src/backends/cuda/time_integrator"},
         Json{{"enum", Json::array({"bdf1", "bdf2", "newmark", "sdirk2"})}});
+    add("integrator/mode",
+        std::string{"unified"},
+        "string",
+        "unified scales the forces of each stage by its effective step and applies the contact velocity filter and history corrections. naive keeps the update rules of the integrator but scales the forces by the physical step, uses a conventional velocity filter and corrects no history.",
+        {"src/backends/cuda/time_integrator"},
+        Json{{"enum", Json::array({"unified", "naive"})}});
     add("integrator/velocity_filter/mode",
         std::string{"auto"},
         "string",
@@ -98,6 +104,12 @@ static SceneConfigContract make_scene_config_contract()
         "Parallel sweeps of the velocity filter over all contacts per frame.",
         {"src/backends/cuda/contact_system/contact_velocity_filter.cu"},
         Json{{"minimum", 1}});
+    add("integrator/velocity_filter/affine_mass",
+        std::string{"mass_and_stiffness"},
+        "string",
+        "Matrix through which an affine body responds to the impulses of the velocity filter. mass_and_stiffness uses the matrix of the position solve, M + tau^2 K (dt^2 in naive mode), so a stiff body responds rigidly. mass uses the mass M alone: the impulses then also set the shape in motion, which the position solve of a stiff body damps within a frame, so the body as a whole keeps little of the restitution.",
+        {"src/backends/cuda/contact_system/contact_velocity_filter.cu"},
+        Json{{"enum", Json::array({"mass_and_stiffness", "mass"})}});
 
     add("newton/max_iter",
         IndexT{1024},

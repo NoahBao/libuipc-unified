@@ -1187,6 +1187,21 @@ and ends with `SimEngine::finish_stage()`.
   `kinetic_scale() = (h / tau)^2` instead, so a force is `-G / h^2` and an
   impulse of the mapped velocity is `-G tau / h^2`. The AL penalty is scaled
   with the inertia. Soft position and transform constraints are not.
+- `integrator/mode = "naive"` sets `StageScheme::naive`: `kinetic_scale()`
+  returns 1, so forces keep `h^2` and act `(h / tau)^2` stiffer, while the
+  known state and the velocity map `(x - x_bar) / tau` stay. The filter
+  becomes the conventional one (`ContactVelocityFilter::naive()`): rows of the
+  last solve only, target `e` times the approach predicted from the start
+  velocity plus `h g` (zero below `2 |g| h`), a signed normal update from zero,
+  no friction or removed-friction step, the whole velocity instead of the slow
+  one, and `(M + h^2 K)^-1` for affine bodies, the matrix of the solve (with
+  the plain mass the filter met its contact target through shape velocity,
+  which needs far less energy than moving the whole body, and the next solve
+  damped that motion: a stiff cube barely rebounded, with at most 0.2 mm of
+  deformation in `hello_affine_body`). `finish_stage` skips `correct_history`, the contact displacements
+  are empty (no SDIRK2 stage correction), and `newton/semi_implicit` keeps its
+  setting. Newmark's carried acceleration is still `(x - x_tilde) / tau^2`,
+  consistent with the velocity map.
 - The higher-order FEM and ABD integrators share the two history buffers of
   `FEMBDF2State` and `ABDBDF2State`. BDF2 stores the previous state, Newmark
   the acceleration and SDIRK2 the first-stage solution. The class names stay
@@ -1203,8 +1218,44 @@ and ends with `SimEngine::finish_stage()`.
 - Contact reporters describe their rows in `do_report_contact_rows`. A new
   reporter must implement it, and its gradient doublets must be ordered by
   contact, with the vertices of side A first.
-- The affine mobility is that of the rigid motion, `T (T^T M T)^-1 T^T`. Fixed
-  and externally driven bodies have none.
+- An affine body moves in the filter's sweeps and restitution target through
+  `(M + tau^2 K)^-1`, `K` the shape Hessian of the last assembly
+  (`ABDLinearSubsystem::shape_hessians()`, with the factor `h^2`): rigidly if
+  the shape is stiff, through its mass if it is soft. The history of Newmark
+  and SDIRK2 uses `M^-1`. A sustained contact force is then balanced by shape
+  forces that stay in the history; with the rigid mobility the history kept the
+  solve's excess push (`h / tau`) as a smooth shape force. BDF2 moves its saved
+  positions by the contact displacement, which must be what the stiffness
+  allows, so its history uses `(M + tau^2 K)^-1` as well. Fixed and externally
+  driven bodies have none.
+- `integrator/velocity_filter/affine_mass = "mass"` sets the stiffness
+  scale of these operators to 0: the filter and the BDF2 history then use
+  `M^-1`, and the slow map is the identity.
+- The rows measure an affine body's velocity through the same operator:
+  `(M + tau^2 K)^-1 M v`, the part of the velocity the body follows over a
+  step, with the impulse response `(M + tau^2 K)^-1 M (M + tau^2 K)^-1`
+  (`m_abd_slow_maps`, `m_abd_filter_inv_masses`). The velocity itself still
+  changes by `(M + tau^2 K)^-1` times the impulse. Newmark does not damp a
+  stiff shape mode: its velocity changes sign every step while the shape
+  barely moves. Read at a contact point, that velocity looked like an
+  approach, and the filter cancelled it by moving the whole body: the
+  tetrahedron of `hello_affine_body` jumped off its support (+220 J in one
+  frame), and the cube stack of `wrecking_ball` jittered with BDF2 and Newmark
+  before the ball arrived. In this measure a normal impulse that stops an
+  approach cannot add kinetic energy. `95_time_integrator_landing` checks the
+  `hello_affine_body` landing.
+- The contact velocity of the history is the history's inverse mass times the
+  whole contact impulse of the step: solve, removed friction and sweeps.
+  `95_time_integrator_resting_load` checks the elastic energy of a soft cube
+  at rest against BDF1.
+- The solve's impulse is the contact gradient at its end, which equals the
+  momentum change only when the forces balance. `SimEngine::init_scene`
+  therefore turns off the IPC semi-implicit exit (`newton/semi_implicit`)
+  whenever the filter exists. With it, a collision in `wrecking_ball` gave
+  impulses 1000x the momentum change, and BDF2 turned them into velocity.
+  `95_time_integrator_collision_energy` checks that the total energy of a
+  collision never rises by more than 1% of the start's kinetic energy per
+  frame.
 - AL-IPC adds a contact when the gap would close, then enforces a gap of
   `d_hat`. The exit speed `d_hat / tau` is an artifact that shrinks with
   `d_hat`. It exists with BDF1 as well.

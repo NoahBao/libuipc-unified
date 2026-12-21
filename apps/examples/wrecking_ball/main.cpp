@@ -5,7 +5,7 @@
 #include <numbers>
 #include <uipc/builtin/constants.h>
 
-int main()
+int main(int argc, char** argv)
 {
     using namespace uipc;
     using namespace uipc::core;
@@ -29,7 +29,10 @@ int main()
     config["contact"]["enable"]             = true;
     config["contact"]["d_hat"]              = 0.01;
     config["line_search"]["max_iter"]       = 8;
-    config["integrator"]["type"] = "sdirk2";   // "bdf1", "bdf2", "newmark" or "sdirk2"
+    config["integrator"]["type"] = "bdf1";   // "bdf1", "bdf2", "newmark" or "sdirk2"
+    // Settings in config.json next to this file, or in --config <file>,
+    // override the ones above without recompiling.
+    test::Scene::apply_config_file(config, this_folder, argc, argv);
     test::Scene::dump_config(config, this_output_path);
 
     Scene scene{config};

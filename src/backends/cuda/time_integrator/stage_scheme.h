@@ -29,6 +29,10 @@ class StageScheme
     static constexpr Float Xi = 0.29289321881345247560;
 
     IntegratorType type = IntegratorType::BDF1;
+    // integrator/mode "naive": the forces keep the factor h^2 of the
+    // potentials instead of tau^2, so a higher-order integrator simulates a
+    // stiffer material by (h / tau)^2. There is no velocity filter.
+    bool naive = false;
     // BDF2 and Newmark take one BDF1 step while they have no history.
     bool startup = false;
     int  stage   = 0;
@@ -67,6 +71,8 @@ class StageScheme
     // (h / tau)^2 gives the stationarity condition of the tau^2 problem.
     UIPC_GENERIC Float kinetic_scale() const
     {
+        if(naive)
+            return 1.0;
         const Float r = h / tau();
         return r * r;
     }

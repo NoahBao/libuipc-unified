@@ -4,6 +4,60 @@
 > and both Python packages. The most recent published wheel is 1.0.1.
 > Local builds and reruns of that wheel do not verify a new release batch.
 
+> **Filter mass setting (2026-12-21).**
+> `integrator/velocity_filter/affine_mass` selects how an affine body answers
+> the velocity filter: `"mass_and_stiffness"` (default) uses
+> `(M + tau^2 K)^-1` (`h^2` in naive mode), `"mass"` uses `M^-1`. With
+> `"mass"` the slow-velocity map `(M^-1) M` is the identity, so the filter
+> treats affine bodies as before both affine fixes; BDF2's history
+> correction uses `M^-1` too. FEM vertices are unaffected.
+> `95_time_integrator_naive` checks that a stiff cube barely rebounds at
+> restitution 0.5 with `"mass"` under BDF1: the filter meets its contact
+> target through shape velocity, which the next stiff solve damps, rather
+> than by moving the whole body.
+
+> **Naive integrator mode (2026-12-18).** `integrator/mode = "naive"` keeps
+> the update rules of each integrator but drops the unified treatment:
+> `StageScheme::kinetic_scale()` returns 1 (forces scaled by `h^2`, materials
+> `(h/tau)^2` stiffer), the velocity filter is the conventional restitution
+> rule on the start-of-step approach, and no history is corrected. It is a
+> comparison baseline. `95_time_integrator_naive` checks the 4/9 and `xi^2`
+> spring sag, the rebound without the filter, the stop with it and BDF1
+> restitution. See
+> [scene config](../docs/specification/scene_config.md#naive-mode).
+
+> **Filter measures the slow affine velocity (2026-12-18).** The contact
+> rows of the velocity filter see an affine body through
+> `(M + tau^2 K)^-1 M`, and respond to an impulse with
+> `(M + tau^2 K)^-1 M (M + tau^2 K)^-1`. Newmark rings in stiff shape modes;
+> the filter had taken that velocity for an approach and pushed bodies off
+> their support (hello_affine_body jumped, wrecking_ball's cube stack
+> jittered with BDF2 and Newmark). `95_time_integrator_landing` covers it.
+> See [the design](05-cuda-backend.md#time-integrators-and-the-contact-velocity-filter).
+
+> **Filter needs converged solves (2026-12-17).** With the contact velocity
+> filter, the IPC pipeline ignores `newton/semi_implicit`: the filter reads
+> contact impulses from the forces at the end of a solve, and an early exit
+> left them up to 1000x the momentum change (a cube thrown 80 m in
+> `wrecking_ball` with BDF2). Expect more Newton iterations for filtered
+> integrators. Run `uipc_test_sim_case "95_*"` after changing Newton
+> termination. See [the design](05-cuda-backend.md#time-integrators-and-the-contact-velocity-filter).
+
+> **Example settings files (2026-12-17).** `wrecking_ball` and
+> `hello_affine_body` merge `config.json` from their source folder, or
+> `--config <file>`, over the settings in `main.cpp` through
+> `test::Scene::apply_config_file`, which exits with a message on an invalid
+> file. Use it to compare integrators without recompiling. See
+> [scene config](../docs/specification/scene_config.md#changing-the-c-examples-settings-without-recompiling).
+
+> **Contact velocity filter mass (2026-12-17).** Affine bodies answer the
+> filter through `M + tau^2 K` and the Newmark and SDIRK2 history through `M`,
+> which removed most of the energy gain of `wrecking_ball` with SDIRK2 and
+> Newmark (see [known issues](09-known-issues-and-roadmap.md) for BDF2 and
+> Newmark). Check an affine contact change with `energy.csv` of
+> `wrecking_ball` under each integrator and with `uipc_test_sim_case "95_*"`.
+> See [the design](05-cuda-backend.md#time-integrators-and-the-contact-velocity-filter).
+
 > **Energy report (2026-12-17).** `EnergyRecorder` writes `energy.csv` beside
 > the surfaces of the `wrecking_ball` and `hello_affine_body` examples, one row
 > per frame from the initial state on. A new energy producer must name its

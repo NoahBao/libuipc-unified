@@ -104,6 +104,17 @@ void SimEngine::init_scene()
         throw SimEngineException("No valid pipeline flag found in the scene!");
     }
 
+    // The contact velocity filter takes the contact impulses of a step from the
+    // contact forces at its end, which match the momentum change only once the
+    // forces balance. The semi-implicit exit of the IPC pipeline ends the
+    // solve before that, and in a collision the difference reaches the
+    // integrator history as a large velocity.
+    if(m_contact_velocity_filter && !m_contact_velocity_filter->naive() && ipc && m_semi_implicit_enabled)
+    {
+        logger::info("The contact velocity filter turns off newton/semi_implicit: each solve runs to its tolerance.");
+        m_semi_implicit_enabled = false;
+    }
+
     if(m_global_diff_sim_manager && alipc)
     {
         throw SimEngineException("Differentiation of AL-IPC multiplier history is not implemented; use the IPC contact constitution for differentiable simulations.");

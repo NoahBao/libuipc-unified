@@ -576,20 +576,57 @@ assertions).
 
 ## Open issues
 
-- **The contact velocity filter adds energy in jointed contact scenes
-  (2026-12-17).** Total energy gained in the rising frames of the first 200 of
-  the `wrecking_ball` example, from its `energy.csv` (initial total 18.6 MJ):
+- **Higher-order integrators can still gain energy in contact-dense affine
+  scenes (2026-12-17).** Total energy gained in the rising frames of the first
+  200 of the `wrecking_ball` example, from its `energy.csv` (initial total
+  18.6 MJ; two runs each, one for the slow-velocity column):
 
-  | Integrator | Filter on | Filter off |
-  | --- | --- | --- |
-  | `bdf1` | | 0 |
-  | `bdf2` | 0.82 MJ | 0.01 MJ |
-  | `sdirk2` | 1.13 MJ | 0.09 MJ |
-  | `newmark` | 92 MJ (diverges) | not run |
+  | Integrator | Filter on, slow velocity (2026-12-18) | Filter on | Filter on, before the fix | Filter off |
+  | --- | --- | --- | --- | --- |
+  | `bdf1` | 0 | 0 | 0 | 0 |
+  | `bdf2` | 0.55 MJ | 0.47 MJ | 0.62-0.82 MJ | 0.01 MJ |
+  | `sdirk2` | 0.03 MJ | 0.08-0.09 MJ | 1.1 MJ | 0.09 MJ |
+  | `newmark` | 0.07 MJ | 0.07 MJ to 180 MJ | 8-92 MJ | 58 GJ (diverges) |
 
-  The cause in the filter is not known yet. Until it is, use
-  `integrator/velocity_filter/mode = "off"` for such scenes and compare the
-  energies.
+  The filter used to let affine bodies answer impulses with their rigid
+  motion only. The solve of a higher-order integrator pushes harder than the
+  load (`h / tau` on average), and the history kept that excess as a smooth
+  force on the affine shape, which then held up to `(h / tau)^2` the elastic
+  energy (Newmark 4x, SDIRK2 1.9x for a resting cube; peak elastic energy of
+  the chain 2.4 MJ against 1.1 MJ with BDF1). The fix is in
+  [the design](05-cuda-backend.md#time-integrators-and-the-contact-velocity-filter)
+  and `95_time_integrator_resting_load`. What remains:
+  - BDF2 holds a stiff shape with 9/8 of the load, `(9/8)^2` the energy. Full
+    mass in its history removes that, but breaks the restitution of stiff
+    bodies and diverged in the chain; mixing masses between the history's
+    position and velocity diverged too.
+  - SDIRK2 has no exact rest state: its two stages need different contact
+    forces at the same position.
+  - Newmark does not damp and diverges in this scene without the filter.
+    Whether a run stays near its start energy changes between identical runs
+    (GPU rounding). Prefer `bdf2` or `sdirk2` for such scenes.
+
+  A third problem, fixed on 2026-12-18: the filter read the velocity of a
+  stiff affine shape mode at a contact as an approach. Newmark does not damp
+  that mode, so its velocity changes sign every step, and the filter pushed
+  bodies off their supports: the `hello_affine_body` tetrahedron jumped after
+  landing, and the `wrecking_ball` cube stack jittered with BDF2 and Newmark
+  before the ball hit it (vertices up to 43 m/s with BDF2; 240 vertices above
+  1 m/s per frame with Newmark). Raising `velocity_filter/sweeps` to 128
+  reduced the jitter but not the jump. The filter now measures an affine body
+  through `(M + tau^2 K)^-1 M`; the stack then stays nearly as still as with
+  BDF1 (no BDF2 or Newmark vertex above 1 m/s before the impact). SDIRK2
+  sometimes rocks one edge cube of the top layer for about 50 frames (1 of 5
+  runs with `d_hat = 0.005`, up to 3.7 m/s); with the previous filter it did
+  so more (1 of 4 runs up to 8.6 m/s, the others up to 2.2 m/s).
+
+  A separate gain, fixed on 2026-12-17: with `bdf2` and `d_hat = 0.005`,
+  `wrecking_ball` threw a cube 80 m high near frame 725 (total energy +2 MJ in
+  three frames). The IPC semi-implicit exit had ended the solves before the
+  contact forces balanced, and the filter read contact impulses up to 1000x
+  the momentum change. The filter now turns that exit off; the table above was
+  unchanged by it. Cost in that scene: 11.9 Newton iterations per step
+  instead of 7.3 around the collision, 10.1 on average over 1000 frames.
 
 - **Published wheels through 0.0.27 need the CUDA 12 cuBLAS runtime; current
   source removes it**: package

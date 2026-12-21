@@ -28,6 +28,11 @@ void TimeIntegratorManager::do_build()
     UIPC_ASSERT(m_impl.dt_attr, "Scene config must have a 'dt' attribute.");
     m_impl.type_name   = config.find<std::string>("integrator/type")->view()[0];
     m_impl.scheme.type = to_integrator_type(m_impl.type_name);
+    const auto mode    = config.find<std::string>("integrator/mode")->view()[0];
+    if(mode != "unified" && mode != "naive")
+        throw SimEngineException(
+            fmt::format("Unknown integrator/mode '{}'; expected unified or naive", mode));
+    m_impl.scheme.naive = mode == "naive";
     m_impl.higher_order = find<HigherOrderFlag>();
     m_impl.initial_dt   = m_impl.dt_attr->view()[0];
     m_impl.scheme.h     = m_impl.initial_dt;

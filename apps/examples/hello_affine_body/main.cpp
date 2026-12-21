@@ -1,8 +1,9 @@
 #include <app/asset_dir.h>
+#include <app/test_utils.h>
 #include <uipc/uipc.h>
 #include <uipc/constitution/affine_body_constitution.h>
 
-int main()
+int main(int argc, char** argv)
 {
     using namespace uipc;
     using namespace uipc::core;
@@ -18,6 +19,10 @@ int main()
     config["gravity"] = Vector3{0, -9.8, 0};
     config["dt"]      = 0.01_s;
     config["integrator"]["type"] = "sdirk2";   // "bdf1", "bdf2", "newmark" or "sdirk2"
+    // Settings in config.json next to this file, or in --config <file>,
+    // override the ones above without recompiling.
+    uipc::test::Scene::apply_config_file(
+        config, AssetDir::folder(UIPC_RELATIVE_SOURCE_FILE), argc, argv);
 
     Scene scene{config};
     {

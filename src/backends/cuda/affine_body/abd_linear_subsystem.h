@@ -48,6 +48,13 @@ class ABDLinearSubsystem final : public DiagLinearSubsystem
         return m_impl.diag_hessian.view();
     }
 
+    // The shape Hessian of each body at the last assembly, with the factor
+    // dt^2 of the potentials.
+    cuda_tool::CBufferView<Matrix12x12> shape_hessians() const noexcept
+    {
+        return m_impl.body_id_to_shape_hessian.view();
+    }
+
     class ComputeGradientHessianInfo
     {
       public:
