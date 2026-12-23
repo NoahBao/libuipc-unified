@@ -18,11 +18,13 @@ int main(int argc, char** argv)
     auto  config      = Scene::default_config();
     config["gravity"] = Vector3{0, -9.8, 0};
     config["dt"]      = 0.01_s;
-    config["integrator"]["type"] = "sdirk2";   // "bdf1", "bdf2", "newmark" or "sdirk2"
+    config["integrator"]["type"] = "sdirk2";  // "bdf1", "bdf2", "newmark" or "sdirk2"
     // Settings in config.json next to this file, or in --config <file>,
     // override the ones above without recompiling.
+    // Coefficient of friction of every contact; config.json may set "friction".
+    Float friction = 0.5;
     uipc::test::Scene::apply_config_file(
-        config, AssetDir::folder(UIPC_RELATIVE_SOURCE_FILE), argc, argv);
+        config, AssetDir::folder(UIPC_RELATIVE_SOURCE_FILE), argc, argv, &friction);
 
     Scene scene{config};
     {
@@ -31,7 +33,7 @@ int main(int argc, char** argv)
         scene.constitution_tabular().insert(abd);
 
         // friction ratio and contact resistance
-        scene.contact_tabular().default_model(0.5, 1.0_GPa);
+        scene.contact_tabular().default_model(friction, 1.0_GPa);
         auto default_element = scene.contact_tabular().default_element();
 
         // create a regular tetrahedron

@@ -137,6 +137,13 @@ contain `//` comments:
 }
 ```
 
+The file may also set `"friction"` at its top level: the coefficient of
+friction of every contact, which the examples pass to
+`contact_tabular().default_model()`. It is not a scene setting, so it does not
+appear in the saved settings; the log prints the value used. The defaults are
+0.01 in `wrecking_ball` and 0.5 in `hello_affine_body`, and the value must be a
+number of at least 0. `contact/friction/enable = 0` still turns friction off.
+
 Write vectors as columns, as `gravity` is above. The example prints the file it
 applied, and `wrecking_ball` saves the resulting settings as `config.json` in
 its output folder. An unknown key, an invalid value or an unreadable file stops
@@ -174,7 +181,8 @@ with the settings in its `main.cpp`. The C++ helper is
 | `integrator/velocity_filter/mode` | string | `"auto"` | `"auto"`, `"on"`, `"off"` | Contact velocity filter, see below. `"auto"` enables it for every integrator but BDF1, and for BDF1 when the restitution is positive. |
 | `integrator/velocity_filter/restitution` | float | `0` | `[0, 1]` | Coefficient of restitution of all contacts. Used only while the filter is enabled. |
 | `integrator/velocity_filter/sweeps` | integer | `16` | `>= 1` | Parallel sweeps of the filter over all contacts per frame. Stacks and large impacts converge better with more sweeps. |
-| `integrator/velocity_filter/affine_mass` | string | `"mass_and_stiffness"` | `"mass_and_stiffness"`, `"mass"` | Matrix through which an affine body responds to the filter's impulses. `"mass_and_stiffness"` uses the matrix of the position solve, `M + tau^2 K` (`dt^2` in naive mode), so a stiff body responds rigidly. `"mass"` uses `M` alone: the filter can then reach its target velocity at a contact by setting the body's shape in motion instead of moving the whole body, which takes far less energy. A stiff body's position solve damps that shape motion within a frame, so the body keeps little of the restitution. The filter also reads the whole velocity, including stiff shape vibration. FEM vertices always use their mass. |
+| `integrator/velocity_filter/affine_mass` | string | `"mass_and_stiffness"` | `"mass_and_stiffness"`, `"mass_and_diagonal_stiffness"`, `"mass"` | Matrix through which an affine body responds to the filter's impulses. `"mass_and_stiffness"` uses the matrix of the position solve, `M + tau^2 K` (`dt^2` in naive mode), so a stiff body responds rigidly. `"mass"` uses `M` alone: the filter can then reach its target velocity at a contact by setting the body's shape in motion instead of moving the whole body, which takes far less energy. A stiff body's position solve damps that shape motion within a frame, so the body keeps little of the restitution. The filter also reads the whole velocity, including stiff shape vibration. `"mass_and_diagonal_stiffness"` keeps only the diagonal of `K`, which splits the inverse into three 4x4 blocks, one per world axis. It matches `"mass_and_stiffness"` when the body does not rotate, but the diagonal also resists rotation, which `K` leaves free: a tetrahedron dropped onto one vertex at restitution 0.5 rebounded about twice as high as the restitution allows and kept tumbling. FEM vertices always use their mass. |
+| `integrator/velocity_filter/friction_limit` | string | `"coulomb_and_solve_magnitude"` | `"coulomb_and_solve_magnitude"`, `"coulomb"`, `"solve_magnitude"` | Cap on the size of a contact's friction impulse in the filter. `"coulomb"` is the friction coefficient times the contact's normal impulse in the step. `"solve_magnitude"` is the size of the friction impulse the position solve applied. `"coulomb_and_solve_magnitude"` is the larger of the two. See the filter section below for why `"coulomb"` alone can kick bodies. With `"solve_magnitude"`, the filter adds no friction for the normal impulses it adds itself. |
 | `cfl/enable` | flag | `0` | `0`, `1` | Enables the contact-system CFL step filter. This is an advanced/experimental high-speed-contact control; leave it off unless a scene has been diagnosed to need it. |
 
 Every integrator solves the same kind of position problem,
@@ -249,10 +257,21 @@ last solve of a frame, at fixed positions. It
 
 1. sets the normal relative velocity of every loaded contact to the value for
    `restitution`, without letting a contact pull,
-2. limits the friction impulse of the frame by Coulomb's law with the
-   coefficient of the contact tabular, and
+2. limits the friction impulse of the frame by `friction_limit`: by default
+   Coulomb's law with the coefficient of the contact tabular, but never below
+   the friction that the position solve applied (see below), and
 3. removes the velocity jump of the contact from the history that the next
    step extrapolates.
+
+The position solve evaluates friction with the normal force at the start of
+the frame. When a contact unloads within the frame, for example after a hard
+landing, that friction exceeds the coefficient times the frame's normal
+impulse. The filter keeps it: it can still change the friction to stop
+sliding, up to the larger of the two, but does not cut it to the smaller
+normal impulse. Cutting it would leave the bodies with the unbalanced push of
+their contacts. `friction_limit = "coulomb"` cuts it, as the filter did before:
+in `wrecking_ball` with SDIRK2 and friction 0.5, stacked cubes that had landed
+hard were kicked to about 17 m/s in the next frame.
 
 It works with the `ipc` and `al-ipc` contact constitutions. With `al-ipc`,
 keep `contact/d_hat` small against the distance a body moves per frame: the

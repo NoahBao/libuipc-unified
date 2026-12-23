@@ -4,6 +4,29 @@
 > and both Python packages. The most recent published wheel is 1.0.1.
 > Local builds and reruns of that wheel do not verify a new release batch.
 
+> **Filter friction limit (2026-12-22).** The filter's friction limit is now
+> `max(mu * normal impulse, |friction of the solve|)`
+> (`integrator/velocity_filter/friction_limit`, default
+> `"coulomb_and_solve_magnitude"`; `"coulomb"` and `"solve_magnitude"` use one
+> term). IPC lags the normal
+> force of friction to the frame start; after a hard landing whose contact
+> unloads within the next frame, the plain Coulomb limit stripped most of the
+> solve's friction and kicked stacked cubes in `wrecking_ball` (SDIRK2,
+> friction 0.5) to ~17 m/s. Restarts from the saved states before two such
+> spikes: kinetic energy 4.56 -> 0.42 MJ and 2.78 -> 0.35 MJ. Friction without a
+> loaded row is still removed. Details in `05-cuda-backend.md`.
+
+> **Diagonal filter stiffness (2026-12-21).** `affine_mass =
+> "mass_and_diagonal_stiffness"` adds only `diag(K)` to `M`. `M` couples only
+> `p_k` with row `k` of `A`, so the inverse is three 4x4 inverses. A cube
+> landing flat and the `hello_affine_body` landing match the full `K` to
+> 0.1 mm. `diag(K)` has no rotation null space: a 0.3 m tetrahedron tilted
+> 34 degrees and dropped 0.5 m onto a vertex at restitution 0.5 settles on a
+> face with the full `K`, but with the diagonal its centre rises 0.31 m after
+> impact (`e^2` allows about 0.16 m) and it tumbles past 100 degrees (BDF1
+> naive and BDF2 unified alike). Treat it as an experiment, not a speed-up:
+> the 12x12 inverse is not a measured cost.
+
 > **Filter mass setting (2026-12-21).**
 > `integrator/velocity_filter/affine_mass` selects how an affine body answers
 > the velocity filter: `"mass_and_stiffness"` (default) uses

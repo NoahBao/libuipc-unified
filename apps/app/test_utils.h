@@ -25,7 +25,16 @@ class Scene
     // command line, or else config.json in folder if it exists. Exits with an
     // error message if the file cannot be read or the result is not a valid
     // scene config.
-    static void apply_config_file(Json& config, std::string_view folder, int argc, char** argv);
+    //
+    // If friction is given, the file may also set "friction" at its top
+    // level: the coefficient of friction the example passes to its contact
+    // model. It is not a scene config key, so it is taken out of the file
+    // before the merge.
+    static void apply_config_file(Json&            config,
+                                  std::string_view folder,
+                                  int              argc,
+                                  char**           argv,
+                                  double*          friction = nullptr);
 };
 
 

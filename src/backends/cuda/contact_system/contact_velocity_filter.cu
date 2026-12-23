@@ -197,6 +197,7 @@ namespace
         cuda_tool::CBufferView<IndexT>              external_kinetic,
         cuda_tool::CBufferView<Matrix12x12>         shape_hessians,
         Float                                       stiffness_scale,
+        bool                                        diagonal,
         cuda_tool::BufferView<Matrix12x12>          inv_masses,
         int                                         n)
     {
@@ -210,13 +211,39 @@ namespace
         }
         Matrix12x12 M = masses(i).to_mat();
         if(stiffness_scale > 0.0 && shape_hessians.size())
-            M += stiffness_scale * shape_hessians(i);
+        {
+            if(diagonal)
+                M.diagonal() += stiffness_scale * shape_hessians(i).diagonal();
+            else
+                M += stiffness_scale * shape_hessians(i);
+        }
         // A flat body has no mass along its normal in A. No impulse acts on
         // that direction either.
         const Float trace = M.trace();
         for(int c = 3; c < 12; ++c)
             M(c, c) += 1e-12 * trace;
-        inv_masses(i) = cuda_tool::eigen::inverse(M);
+        if(!diagonal)
+        {
+            inv_masses(i) = cuda_tool::eigen::inverse(M);
+            return;
+        }
+        // M couples only the degrees of freedom of one world axis k: p_k and
+        // row k of A (3 + 3k .. 5 + 3k). A diagonal K keeps that, so the
+        // inverse is three 4x4 inverses.
+        Matrix12x12 inv = Matrix12x12::Zero();
+        for(int k = 0; k < 3; ++k)
+        {
+            const int dof[4] = {k, 3 + 3 * k, 4 + 3 * k, 5 + 3 * k};
+            Matrix4x4 B;
+            for(int a = 0; a < 4; ++a)
+                for(int b = 0; b < 4; ++b)
+                    B(a, b) = M(dof[a], dof[b]);
+            const Matrix4x4 B_inv = cuda_tool::eigen::inverse(B);
+            for(int a = 0; a < 4; ++a)
+                for(int b = 0; b < 4; ++b)
+                    inv(dof[a], dof[b]) = B_inv(a, b);
+        }
+        inv_masses(i) = inv;
     }
 
     // The filter sees an affine body through P = (M + stiffness_scale * K)^-1.
@@ -651,6 +678,7 @@ namespace
         cuda_tool::CBufferView<Vector3>        fem_vs,
         cuda_tool::CBufferView<Vector12>       abd_vs,
         bool                                   naive,
+        ContactVelocityFilter::FrictionLimit   friction_limit,
         cuda_tool::BufferView<ContactRow>      rows,
         cuda_tool::BufferView<Vector3>         fem_js,
         cuda_tool::BufferView<Vector12>        abd_js,
@@ -679,8 +707,20 @@ namespace
             u += row.mobility * impulse;
             const Vector3 u_t = u - row.normal.dot(u) * row.normal;
             Vector3 j_t = row.tangent_impulse - row.inv_tangent_mobility * u_t;
-            const Float limit = row.friction_mu * row.normal_impulse;
-            const Float norm  = j_t.norm();
+            // Coulomb's limit, the friction of the solve, or the larger: IPC
+            // evaluates friction with the normal force at the start of the
+            // step, and with Coulomb's limit alone a contact that unloads
+            // within the step loses that friction here, which can kick the
+            // bodies the solve balanced.
+            using Limit         = ContactVelocityFilter::FrictionLimit;
+            const Float coulomb = row.friction_mu * row.normal_impulse;
+            const Float solve =
+                (row.impulse - row.impulse.dot(row.normal) * row.normal).norm();
+            const Float limit =
+                friction_limit == Limit::Coulomb        ? coulomb :
+                friction_limit == Limit::SolveMagnitude ? solve :
+                                                          max(coulomb, solve);
+            const Float norm = j_t.norm();
             if(norm > limit)
                 j_t *= limit / norm;
             impulse += j_t - row.tangent_impulse;
@@ -773,9 +813,18 @@ void ContactVelocityFilter::do_build()
     m_sweep_count = config.find<IndexT>("integrator/velocity_filter/sweeps")->view()[0];
     m_friction_enabled = config.find<IndexT>("contact/friction/enable")->view()[0];
     m_naive = config.find<std::string>("integrator/mode")->view()[0] == "naive";
-    m_mass_only =
-        config.find<std::string>("integrator/velocity_filter/affine_mass")->view()[0] == "mass";
-    m_gravity = config.find<Vector3>("gravity")->view()[0];
+    const auto affine_mass =
+        config.find<std::string>("integrator/velocity_filter/affine_mass")->view()[0];
+    m_mass_only          = affine_mass == "mass";
+    m_diagonal_stiffness = affine_mass == "mass_and_diagonal_stiffness";
+    const auto friction_limit =
+        config.find<std::string>("integrator/velocity_filter/friction_limit")->view()[0];
+    m_friction_limit = friction_limit == "coulomb" ?
+                           FrictionLimit::Coulomb :
+                       friction_limit == "solve_magnitude" ?
+                           FrictionLimit::SolveMagnitude :
+                           FrictionLimit::CoulombAndSolveMagnitude;
+    m_gravity        = config.find<Vector3>("gravity")->view()[0];
 }
 
 bool ContactVelocityFilter::naive() const noexcept
@@ -905,7 +954,8 @@ void ContactVelocityFilter::compute_inverse_masses()
         return;
 
     // The shape Hessian carries h^2, the stage problem tau^2. With
-    // affine_mass "mass" the body answers through M alone.
+    // affine_mass "mass" the body answers through M alone, with
+    // "mass_and_diagonal_stiffness" through M plus the diagonal of K.
     const auto& scheme = m_time_integrator_manager->scheme();
     const Float stiffness_scale = m_mass_only ? 0.0 : 1.0 / scheme.kinetic_scale();
     auto shape_hessians = m_abd_linear ? m_abd_linear->shape_hessians() :
@@ -919,6 +969,7 @@ void ContactVelocityFilter::compute_inverse_masses()
                m_abd->body_external_kinetic().cview(),
                shape_hessians,
                scale,
+               m_diagonal_stiffness,
                dst);
     };
     inverse_masses(stiffness_scale, m_abd_inv_masses.view());
@@ -1165,6 +1216,7 @@ void ContactVelocityFilter::filter_velocity()
                fem_vs.cview(),
                m_abd_slow_vs.cview(),
                m_naive,
+               m_friction_limit,
                m_rows.view(),
                m_fem_impulses.view(),
                m_abd_impulses.view());

@@ -29,10 +29,12 @@ int main(int argc, char** argv)
     config["contact"]["enable"]             = true;
     config["contact"]["d_hat"]              = 0.01;
     config["line_search"]["max_iter"]       = 8;
-    config["integrator"]["type"] = "bdf1";   // "bdf1", "bdf2", "newmark" or "sdirk2"
+    config["integrator"]["type"] = "bdf1";  // "bdf1", "bdf2", "newmark" or "sdirk2"
     // Settings in config.json next to this file, or in --config <file>,
     // override the ones above without recompiling.
-    test::Scene::apply_config_file(config, this_folder, argc, argv);
+    // Coefficient of friction of every contact; config.json may set "friction".
+    Float friction = 0.01;
+    test::Scene::apply_config_file(config, this_folder, argc, argv, &friction);
     test::Scene::dump_config(config, this_output_path);
 
     Scene scene{config};
@@ -47,7 +49,7 @@ int main(int argc, char** argv)
         AffineBodyConstitution abd;
         scene.constitution_tabular().insert(abd);
         auto default_contact = scene.contact_tabular().default_element();
-        scene.contact_tabular().default_model(0.01, 20.0_GPa);
+        scene.contact_tabular().default_model(friction, 20.0_GPa);
 
         Float     scale = 1;
         Transform T     = Transform::Identity();

@@ -78,6 +78,17 @@ class ContactVelocityFilter final : public SimSystem
         FirstStageOnly
     };
 
+    // integrator/velocity_filter/friction_limit
+    enum class FrictionLimit : int
+    {
+        // mu times the normal impulse of the step
+        Coulomb,
+        // the size of the friction the position solve applied
+        SolveMagnitude,
+        // the larger of the two
+        CoulombAndSolveMagnitude
+    };
+
     struct ContactRow
     {
         RowState  state    = RowState::Inactive;
@@ -134,12 +145,14 @@ class ContactVelocityFilter final : public SimSystem
     SimSystemSlot<AffineBodyVertexReporter>    m_abd_vertices;
     SimSystemSlot<HalfPlaneVertexReporter>     m_half_plane_vertices;
 
-    Float   m_restitution      = 0.0;
-    IndexT  m_sweep_count      = 1;
-    bool    m_friction_enabled = true;
-    bool    m_naive            = false;
-    bool    m_mass_only        = false;
-    Vector3 m_gravity          = Vector3::Zero();
+    Float         m_restitution        = 0.0;
+    IndexT        m_sweep_count        = 1;
+    bool          m_friction_enabled   = true;
+    bool          m_naive              = false;
+    bool          m_mass_only          = false;
+    bool          m_diagonal_stiffness = false;
+    FrictionLimit m_friction_limit = FrictionLimit::CoulombAndSolveMagnitude;
+    Vector3       m_gravity        = Vector3::Zero();
 
     // per FEM vertex (fem_) and per affine body (abd_)
     cuda_tool::DeviceBuffer<Vector3>     m_fem_inv_masses;

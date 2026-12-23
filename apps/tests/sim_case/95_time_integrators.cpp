@@ -185,7 +185,7 @@ std::string case_path(const CubeCase& c, std::string_view name)
                        name,
                        c.integrator,
                        c.mode == "naive" ? "_naive_" + c.filter : "",
-                       c.affine_mass == "mass" ? "_mass" : "",
+                       c.affine_mass == "mass_and_stiffness" ? "" : "_" + c.affine_mass,
                        c.pipeline,
                        c.fem ? "fem" : "abd");
 }
@@ -573,6 +573,11 @@ TEST_CASE("95_time_integrator_naive", "[integrator]")
             const Float mass_height = bounce("auto", 0.5, "mass");
             CAPTURE(mass_height);
             REQUIRE(mass_height < 0.5 * height);
+            // The diagonal of K is enough for a cube that lands flat, which
+            // does not rotate.
+            const Float diagonal_height = bounce("auto", 0.5, "mass_and_diagonal_stiffness");
+            CAPTURE(diagonal_height);
+            REQUIRE(diagonal_height == Catch::Approx(height).epsilon(0.1));
         }
     }
 }

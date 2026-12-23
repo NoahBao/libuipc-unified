@@ -107,9 +107,16 @@ static SceneConfigContract make_scene_config_contract()
     add("integrator/velocity_filter/affine_mass",
         std::string{"mass_and_stiffness"},
         "string",
-        "Matrix through which an affine body responds to the impulses of the velocity filter. mass_and_stiffness uses the matrix of the position solve, M + tau^2 K (dt^2 in naive mode), so a stiff body responds rigidly. mass uses the mass M alone: the impulses then also set the shape in motion, which the position solve of a stiff body damps within a frame, so the body as a whole keeps little of the restitution.",
+        "Matrix through which an affine body responds to the impulses of the velocity filter. mass_and_stiffness uses the matrix of the position solve, M + tau^2 K (dt^2 in naive mode), so a stiff body responds rigidly. mass uses the mass M alone: the impulses then also set the shape in motion, which the position solve of a stiff body damps within a frame, so the body as a whole keeps little of the restitution. mass_and_diagonal_stiffness keeps only the diagonal of K, so the inverse splits into three 4x4 blocks. It matches mass_and_stiffness when a body does not rotate, but the diagonal also resists rotation, which K leaves free, and an off-center impact can then rebound higher than the restitution allows.",
         {"src/backends/cuda/contact_system/contact_velocity_filter.cu"},
-        Json{{"enum", Json::array({"mass_and_stiffness", "mass"})}});
+        Json{{"enum", Json::array({"mass_and_stiffness", "mass_and_diagonal_stiffness", "mass"})}});
+
+    add("integrator/velocity_filter/friction_limit",
+        std::string{"coulomb_and_solve_magnitude"},
+        "string",
+        "Cap on the size of a contact's friction impulse in the velocity filter. coulomb is the friction coefficient times the contact's normal impulse in the step. solve_magnitude is the size of the friction impulse the position solve applied. coulomb_and_solve_magnitude is the larger of the two. The solve evaluates friction with the normal force at the start of the frame; when a contact unloads within the frame, coulomb removes most of that friction and can leave the bodies with the unbalanced push of their contacts. solve_magnitude does not let the filter add friction for the normal impulses it adds itself.",
+        {"src/backends/cuda/contact_system/contact_velocity_filter.cu"},
+        Json{{"enum", Json::array({"coulomb_and_solve_magnitude", "coulomb", "solve_magnitude"})}});
 
     add("newton/max_iter",
         IndexT{1024},

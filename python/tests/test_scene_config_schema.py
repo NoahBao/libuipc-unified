@@ -15,7 +15,7 @@ def test_scene_config_schema_matches_public_defaults() -> None:
 
     assert schema["schemaVersion"] == 1
     assert schema["strictUnknownKeys"] is True
-    assert len(entries) == 58
+    assert len(entries) == 59
     assert entries["diff_sim/linear_system/tol_rate"]["default"] == 1e-14
     assert entries["diff_sim/linear_system/max_iter"]["default"] == 30000
     assert entries["diff_sim/linear_system/use_cuda_graph"]["default"] == 2

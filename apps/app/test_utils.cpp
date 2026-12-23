@@ -1,5 +1,6 @@
 #include <app/test_utils.h>
 #include <uipc/core/scene.h>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -29,7 +30,7 @@ void Scene::dump_config(const Json& config, std::string_view workspace)
     std::exit(1);
 }
 
-void Scene::apply_config_file(Json& config, std::string_view folder, int argc, char** argv)
+void Scene::apply_config_file(Json& config, std::string_view folder, int argc, char** argv, double* friction)
 {
     namespace fs = std::filesystem;
 
@@ -68,6 +69,21 @@ void Scene::apply_config_file(Json& config, std::string_view folder, int argc, c
         config_file_error(fmt::format("Config file {} is not a valid JSON object.",
                                       path.string()));
 
+    // "friction" belongs to the example, not to the scene config.
+    if(patch.contains("friction"))
+    {
+        if(!friction)
+            config_file_error(fmt::format("Config file {} sets \"friction\", which this example does not read.",
+                                          path.string()));
+        const Json& mu = patch["friction"];
+        if(!mu.is_number() || !std::isfinite(mu.get<double>()) || mu.get<double>() < 0.0)
+            config_file_error(fmt::format("Config file {}: \"friction\" must be a number >= 0, not {}.",
+                                          path.string(),
+                                          mu.dump()));
+        *friction = mu.get<double>();
+        patch.erase("friction");
+    }
+
     config.merge_patch(patch);
 
     // Building a scene checks every key and value against the config schema.
@@ -83,5 +99,7 @@ void Scene::apply_config_file(Json& config, std::string_view folder, int argc, c
     }
 
     logger::info("Applied config file {}:\n{}", path.string(), patch.dump(4));
+    if(friction)
+        logger::info("Coefficient of friction: {}", *friction);
 }
 }  // namespace uipc::test

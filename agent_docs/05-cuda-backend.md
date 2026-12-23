@@ -1215,6 +1215,19 @@ and ends with `SimEngine::finish_stage()`.
   contact jump from the integrator history.
 - A contact is identified between assemblies by a hash of its vertices.
   Friction of a contact without a normal force in this step is removed.
+- The sweeps limit a loaded row's friction to
+  `max(mu * normal_impulse, |solve friction|)`, the solve friction being the
+  tangential part of the row's matched impulse
+  (`integrator/velocity_filter/friction_limit`: `"coulomb_and_solve_magnitude"`
+  by default, or either term alone). IPC friction is lagged: its
+  normal force is that of the frame-start positions, with the same `kappa h^2`
+  as the barrier. In `wrecking_ball` (SDIRK2, friction 0.5, `d_hat` 5 mm),
+  stacked cubes sometimes landed 2 mm deep; in the next frame the gap reopened,
+  the barrier force fell 5-15 times, and the plain Coulomb limit took ~48,000
+  N s of friction from a cube whose friction and normal impulses had balanced
+  to ~160. The cubes left at ~17 m/s (kinetic energy 0.27 -> 4.56 MJ). SDIRK2's
+  resting contacts carry ~10x BDF2's barrier force and bounce, which is why
+  only SDIRK2 hit it there.
 - Contact reporters describe their rows in `do_report_contact_rows`. A new
   reporter must implement it, and its gradient doublets must be ordered by
   contact, with the vertices of side A first.
@@ -1230,7 +1243,10 @@ and ends with `SimEngine::finish_stage()`.
   driven bodies have none.
 - `integrator/velocity_filter/affine_mass = "mass"` sets the stiffness
   scale of these operators to 0: the filter and the BDF2 history then use
-  `M^-1`, and the slow map is the identity.
+  `M^-1`, and the slow map is the identity. `"mass_and_diagonal_stiffness"`
+  adds only `diag(K)`; `M` couples `p_k` with row `k` of `A` only, so the
+  kernel inverts three 4x4 blocks. `diag(K)` loses the rotation null space of
+  `K`, and off-center impacts then rebound too high (see handoff).
 - The rows measure an affine body's velocity through the same operator:
   `(M + tau^2 K)^-1 M v`, the part of the velocity the body follows over a
   step, with the impulse response `(M + tau^2 K)^-1 M (M + tau^2 K)^-1`
