@@ -1,0 +1,38 @@
+{
+    // Number of balls in the row, and how many of them, counted from the
+    // left, start raised.
+    "balls": 5,
+    "lifted": 1,
+    // Angle of the raised balls' chains from the vertical, in degrees.
+    "lift_angle": 30,
+    // Links per chain, counting the fixed top link. Each link adds 1.1 m to
+    // the pendulum; the ball's centre is 2 m below its own loop.
+    "links": 4,
+    // Gap in m between neighbouring balls at rest. It must be above
+    // contact/d_hat, or the balls start inside the contact barrier. A gap
+    // the swinging ball crosses in a few steps makes the balls collide one
+    // after another; at 0.02 m the impact spreads over the whole row.
+    "ball_gap": 0.1,
+    // Height in m of the fixed top links.
+    "top": 10.0,
+    // Densities in kg/m^3: a ball weighs 32 t at 1000, a link 0.1 t.
+    // With ball_density 100 the impact spread over the whole row in a test.
+    "ball_density": 1000,
+    "link_density": 1000,
+    // Stiffness (kappa) of every body, in MPa. At 10 MPa, as in
+    // wrecking_ball, the chains stretch noticeably under the balls.
+    "stiffness": 100,
+    "frames": 1000,
+    // Restitution of the contacts of a link with a link or with a ball's
+    // loop. The balls collide with integrator/velocity_filter/restitution.
+    // At 1 the light links rattle in their joints and, with BDF2, gain
+    // energy step after step.
+    "chain_restitution": 0.0,
+    // Tet mesh of a ball: a file in the tetmesh assets folder, or an
+    // absolute path. ball_fine.msh is ball.msh with its sphere surface moved
+    // onto the 2 m radius and every tet split into 8. The coarse facets of
+    // ball.msh tilt its contact normals by up to 6.7 degrees, which spins the
+    // balls: a hit keeps about 79% of the kinetic energy, against 98% with
+    // ball_fine.msh.
+    "ball_mesh": "ball_fine.msh"
+}

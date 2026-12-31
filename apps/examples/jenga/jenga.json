@@ -1,0 +1,28 @@
+{
+    // Block size in m: length, height, width. A Jenga block scaled up 10x.
+    "block_size": [0.75, 0.15, 0.25],
+    "levels": 18,
+    // Gaps in m. level_gap should be just above contact/d_hat, so each level
+    // settles onto the one below; block_gap keeps neighbours in a level apart.
+    "level_gap": 0.006,
+    "block_gap": 0.01,
+    // Wood, kg/m^3.
+    "density": 600,
+    // Blocks already taken out, as [level, slot]. Level 0 is the bottom;
+    // slot 1 is the middle of a level. Even levels run along x, odd along z.
+    "missing": [[2, 0]],
+    // The block knocked out along its length. It starts "offset" m out of the
+    // tower; a striker flies through the channel behind it and hits its back
+    // end at "striker_time" s, moving at "striker_speed" m/s along the block.
+    // A slow knock drags the tower above along by friction instead.
+    "knock": {
+        "level": 2,
+        "slot": 1,
+        "offset": 0.2,                       // m
+        "striker_size": [0.5, 0.12, 0.12],   // m: length, height, width
+        "striker_density": 7800,             // kg/m^3, steel
+        "striker_speed": 15,                 // m/s
+        "striker_time": 0.25                 // s
+    },
+    "frames": 400
+}
