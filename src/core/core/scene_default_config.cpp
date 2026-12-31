@@ -101,9 +101,22 @@ static SceneConfigContract make_scene_config_contract()
     add("integrator/velocity_filter/sweeps",
         IndexT{16},
         "integer",
-        "Parallel sweeps of the velocity filter over all contacts per frame.",
+        "Most parallel sweeps of the velocity filter over all contacts per frame. The filter stops earlier once the largest velocity correction of a sweep is below integrator/velocity_filter/tolerance; a warning is logged once if a frame reaches this limit first.",
         {"src/backends/cuda/contact_system/contact_velocity_filter.cu"},
         Json{{"minimum", 1}});
+    add("integrator/velocity_filter/tolerance",
+        Float{1e-3},
+        "number",
+        "Convergence tolerance of the velocity filter, in m/s: the sweeps stop once no contact changes its velocity by more than this in one sweep (checked every 4 sweeps).",
+        {"src/backends/cuda/contact_system/contact_velocity_filter.cu"},
+        Json{{"exclusiveMinimum", 0.0}});
+    add("integrator/velocity_filter/newton_velocity_tol",
+        Float{0.005_m / 1.0_s},
+        "number",
+        "Largest Newton velocity tolerance while the velocity filter runs in unified mode; the solve uses the smaller of this and newton/velocity_tol (or its relative form). The filter reads the contact impulses of the solve from the contact gradient at the final positions, which matches the motion only once Newton has balanced the forces. Near an almost-closed barrier a loose tolerance leaves a gradient far larger than the force that acted, and the history correction turns it into large false velocities.",
+        {"src/backends/cuda/newton_tolerance/max_translation_checker.cu"},
+        Json{{"exclusiveMinimum", 0.0}},
+        "m/s");
     add("integrator/velocity_filter/affine_mass",
         std::string{"mass_and_stiffness"},
         "string",

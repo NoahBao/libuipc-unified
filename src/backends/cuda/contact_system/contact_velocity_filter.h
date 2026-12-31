@@ -58,6 +58,10 @@ class ContactVelocityFilter final : public SimSystem
     // rigidly if it is stiff. The contact displacements are then empty.
     bool naive() const noexcept;
 
+    // The largest Newton velocity tolerance the filter's reading of the
+    // solve's contact impulses allows, in m/s; infinite in naive mode.
+    Float newton_velocity_tol() const noexcept;
+
     // The contact forces on the vertices of one contact, as an impulse
     // tau * f of one stage (friction: of all stages).
     struct ContactImpulse
@@ -145,12 +149,15 @@ class ContactVelocityFilter final : public SimSystem
     SimSystemSlot<AffineBodyVertexReporter>    m_abd_vertices;
     SimSystemSlot<HalfPlaneVertexReporter>     m_half_plane_vertices;
 
-    Float         m_restitution        = 0.0;
-    IndexT        m_sweep_count        = 1;
-    bool          m_friction_enabled   = true;
-    bool          m_naive              = false;
-    bool          m_mass_only          = false;
-    bool          m_diagonal_stiffness = false;
+    Float         m_restitution         = 0.0;
+    IndexT        m_sweep_count         = 1;    // the most sweeps per frame
+    Float         m_tolerance           = 0.0;  // m/s, see the sweep loop
+    Float         m_newton_velocity_tol = 0.0;  // m/s
+    bool          m_warned_unconverged  = false;
+    bool          m_friction_enabled    = true;
+    bool          m_naive               = false;
+    bool          m_mass_only           = false;
+    bool          m_diagonal_stiffness  = false;
     FrictionLimit m_friction_limit = FrictionLimit::CoulombAndSolveMagnitude;
     Vector3       m_gravity        = Vector3::Zero();
 
@@ -170,6 +177,9 @@ class ContactVelocityFilter final : public SimSystem
     cuda_tool::DeviceBuffer<Vector3>  m_fem_start_vs;
     cuda_tool::DeviceBuffer<Vector12> m_abd_start_vs;
     cuda_tool::DeviceBuffer<Vector3>  m_fem_impulses;
+    // per row: the velocity correction of the last sweep, and its maximum
+    cuda_tool::DeviceBuffer<Float>    m_row_corrections;
+    cuda_tool::DeviceVar<Float>       m_max_correction;
     cuda_tool::DeviceBuffer<Vector12> m_abd_impulses;
     // the whole contact impulse of the step
     cuda_tool::DeviceBuffer<Vector3>  m_fem_total_impulses;
@@ -193,5 +203,10 @@ class ContactVelocityFilter final : public SimSystem
     cuda_tool::DeviceBuffer<std::uint64_t> m_sorted_keys;
     cuda_tool::DeviceBuffer<IndexT>        m_key_rows;
     cuda_tool::DeviceBuffer<IndexT>        m_sorted_key_rows;
+    // The contacts sorted by the pair of bodies they join.
+    cuda_tool::DeviceBuffer<std::uint64_t> m_pair_keys;
+    cuda_tool::DeviceBuffer<std::uint64_t> m_sorted_pair_keys;
+    cuda_tool::DeviceBuffer<IndexT>        m_pair_contacts;
+    cuda_tool::DeviceBuffer<IndexT>        m_sorted_pair_contacts;
 };
 }  // namespace uipc::backend::cuda

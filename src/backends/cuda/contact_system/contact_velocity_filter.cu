@@ -10,6 +10,7 @@
 #include <implicit_geometry/half_plane_vertex_reporter.h>
 #include <time_integrator/time_integrator_manager.h>
 #include <cuda_tool/cub.h>
+#include <limits>
 #include <sim_engine.h>
 
 namespace uipc::backend
@@ -122,6 +123,31 @@ namespace
         for(int k = 0; k < contact.row_size; ++k)
             u += row.weights(k) * bodies.velocity(contact.vertices(k), fem_vs, abd_vs);
         return u;
+    }
+
+    // The pair of moving bodies a contact joins, or InvalidKey if it joins
+    // more than two (an FEM vertex is a body of its own). A body against a
+    // fixed side has the pair (body, none).
+    __device__ std::uint64_t pair_key(const Bodies& bodies, const ContactImpulse& contact)
+    {
+        IndexT a = -1, b = -1;
+        for(int k = 0; k < contact.row_size; ++k)
+        {
+            const IndexT body = bodies.body(contact.vertices(k));
+            if(body < 0 || body == a || body == b)
+                continue;
+            if(a < 0)
+                a = body;
+            else if(b < 0)
+                b = body;
+            else
+                return InvalidKey;
+        }
+        if(a < 0)
+            return InvalidKey;
+        const IndexT lo = b < 0 ? a : min(a, b);
+        const IndexT hi = b < 0 ? -1 : max(a, b);
+        return (std::uint64_t(std::uint32_t(lo + 1)) << 32) | std::uint32_t(hi + 1);
     }
 
     // The same contact has the same vertices in the same order in every
@@ -345,6 +371,20 @@ namespace
         contacts(I) = contact;
     }
 
+    __global__ void ContactVelocityFilter_pair_key_kernel(
+        Bodies                                 bodies,
+        cuda_tool::CBufferView<ContactImpulse> contacts,
+        cuda_tool::BufferView<std::uint64_t>   keys,
+        cuda_tool::BufferView<IndexT>          indices,
+        int                                    n)
+    {
+        int I = blockIdx.x * blockDim.x + threadIdx.x;
+        if(I >= n)
+            return;
+        keys(I)    = pair_key(bodies, contacts(I));
+        indices(I) = I;
+    }
+
     __global__ void ContactVelocityFilter_scatter_kernel(
         Bodies                                 bodies,
         cuda_tool::CBufferView<ContactImpulse> contacts,
@@ -565,6 +605,8 @@ namespace
         Float                                  restitution,
         bool                                   naive,
         Float                                  rest_speed,
+        cuda_tool::CBufferView<std::uint64_t>  sorted_pair_keys,
+        cuda_tool::CBufferView<IndexT>         sorted_pair_contacts,
         cuda_tool::BufferView<ContactRow>      rows,
         int                                    n)
     {
@@ -657,8 +699,75 @@ namespace
             relative_velocity(bodies, contact, row, fem_start_vs, abd_start_vs));
         const Float u =
             normal.dot(relative_velocity(bodies, contact, row, fem_vs, abd_vs));
-        const Float u_c = normal.dot(
+        Float u_c = normal.dot(
             relative_velocity(bodies, contact, row, fem_contact_vs, abd_contact_vs));
+        // The contact part of a pair of bodies comes from the contacts
+        // between them only. A body held between others (a chain link
+        // pulled from both sides) carries large impulses from its other
+        // contacts that cancel on it; read as this contact's approach, they
+        // would be bounced back.
+        if(const std::uint64_t key = pair_key(bodies, contact); key != InvalidKey)
+        {
+            int lo = 0, hi = sorted_pair_keys.size();
+            while(lo < hi)  // first entry of the key
+            {
+                const int mid = (lo + hi) / 2;
+                if(sorted_pair_keys(mid) < key)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            const IndexT side_a = bodies.body(contact.vertices(0));
+            Vector12     g_a    = Vector12::Zero();  // on the body of vertex 0
+            Vector12     g_b    = Vector12::Zero();  // on the other body
+            IndexT       body_b = -1;
+            for(int e = lo; e < sorted_pair_keys.size() && sorted_pair_keys(e) == key; ++e)
+            {
+                const auto& other = contacts(sorted_pair_contacts(e));
+                for(int k = 0; k < other.row_size; ++k)
+                {
+                    const IndexT v    = other.vertices(k);
+                    const IndexT body = bodies.body(v);
+                    if(body < 0)
+                        continue;
+                    Vector12& g = body == side_a ? g_a : g_b;
+                    if(body != side_a)
+                        body_b = body;
+                    const Vector3 j = other.impulses.segment<3>(3 * k);
+                    if(bodies.fem(v) >= 0)
+                        g.head<3>() += j;
+                    else
+                        g += Vector12{bodies.Js(bodies.abd(v)).T() * j};
+                }
+            }
+            auto response = [&](IndexT body, const Vector12& g) -> Vector12
+            {
+                if(body < 0)
+                    return Vector12::Zero();
+                if(body < bodies.fem_count)
+                {
+                    Vector12 dv = Vector12::Zero();
+                    dv.head<3>() = fem_inv_masses(body).cwiseProduct(g.head<3>());
+                    return dv;
+                }
+                return abd_inv_masses(body - bodies.fem_count) * g;
+            };
+            const Vector12 dv_a = response(side_a, g_a);
+            const Vector12 dv_b = response(body_b, g_b);
+            Vector3        du   = Vector3::Zero();
+            for(int k = 0; k < contact.row_size; ++k)
+            {
+                const IndexT v    = contact.vertices(k);
+                const IndexT body = bodies.body(v);
+                if(body < 0)
+                    continue;
+                const Vector12& dv = body == side_a ? dv_a : dv_b;
+                du += row.weights(k)
+                      * (bodies.fem(v) >= 0 ? Vector3{dv.head<3>()} :
+                                              Vector3{bodies.Js(bodies.abd(v)) * dv});
+            }
+            u_c = normal.dot(du);
+        }
         row.target_velocity =
             restitution
             * min(sqrt(max(0.0, u * u - u_c * u_c - 2.0 * u_c * u_n)), abs(u - u_c));
@@ -682,10 +791,14 @@ namespace
         cuda_tool::BufferView<ContactRow>      rows,
         cuda_tool::BufferView<Vector3>         fem_js,
         cuda_tool::BufferView<Vector12>        abd_js,
+        cuda_tool::BufferView<Float>           corrections,
         int                                    n)
     {
         int I = blockIdx.x * blockDim.x + threadIdx.x;
-        if(I >= n || rows(I).state == RowState::Inactive)
+        if(I >= n)
+            return;
+        corrections(I) = 0.0;
+        if(rows(I).state == RowState::Inactive)
             return;
         const auto& contact = contacts(I);
         auto&       row     = rows(I);
@@ -700,6 +813,8 @@ namespace
         if(!naive)
             row.normal_impulse = max(0.0, row.normal_impulse);
         Vector3 impulse = (row.normal_impulse - old_normal) * row.normal;
+        // The velocity correction this row makes, as the split bodies see it.
+        Float correction = abs(row.normal_impulse - old_normal) / row.inv_normal_mobility;
 
         // Tangential update against the whole normal impulse of the step.
         if(row.state == RowState::Loaded && !naive)
@@ -724,8 +839,11 @@ namespace
             if(norm > limit)
                 j_t *= limit / norm;
             impulse += j_t - row.tangent_impulse;
+            if(row.inv_tangent_mobility > 0.0)
+                correction += (j_t - row.tangent_impulse).norm() / row.inv_tangent_mobility;
             row.tangent_impulse = j_t;
         }
+        corrections(I) = correction;
 
         for(int k = 0; k < contact.row_size; ++k)
             bodies.add_impulse(contact.vertices(k), row.weights(k) * impulse, fem_js, abd_js);
@@ -811,6 +929,9 @@ void ContactVelocityFilter::do_build()
     m_restitution =
         config.find<Float>("integrator/velocity_filter/restitution")->view()[0];
     m_sweep_count = config.find<IndexT>("integrator/velocity_filter/sweeps")->view()[0];
+    m_tolerance = config.find<Float>("integrator/velocity_filter/tolerance")->view()[0];
+    m_newton_velocity_tol =
+        config.find<Float>("integrator/velocity_filter/newton_velocity_tol")->view()[0];
     m_friction_enabled = config.find<IndexT>("contact/friction/enable")->view()[0];
     m_naive = config.find<std::string>("integrator/mode")->view()[0] == "naive";
     const auto affine_mass =
@@ -1177,6 +1298,22 @@ void ContactVelocityFilter::filter_velocity()
     };
 
     const SizeT count = m_contacts.size();
+    loose_resize(m_pair_keys, count);
+    loose_resize(m_sorted_pair_keys, count);
+    loose_resize(m_pair_contacts, count);
+    loose_resize(m_sorted_pair_contacts, count);
+    launch(ContactVelocityFilter_pair_key_kernel,
+           count,
+           bodies,
+           m_contacts.cview(),
+           m_pair_keys.view(),
+           m_pair_contacts.view());
+    if(count > 0)
+        cuda_tool::DeviceRadixSort().SortPairs(m_pair_keys.data(),
+                                               m_sorted_pair_keys.data(),
+                                               m_pair_contacts.data(),
+                                               m_sorted_pair_contacts.data(),
+                                               static_cast<int>(count));
     loose_resize(m_row_counts, m_fem_impulses.size() + m_abd_impulses.size());
     m_row_counts.view().fill(0);
     launch(ContactVelocityFilter_count_rows_kernel,
@@ -1201,11 +1338,21 @@ void ContactVelocityFilter::filter_velocity()
            m_restitution,
            m_naive,
            2.0 * m_gravity.norm() * m_time_integrator_manager->scheme().h,
+           m_sorted_pair_keys.cview(0, count),
+           m_sorted_pair_contacts.cview(0, count),
            m_rows.view());
 
     // the removed friction, then the sweeps
     apply_filter_impulses();
     add_to_total();
+    // Sweep until the largest velocity correction a row makes in one sweep
+    // is below the tolerance, or up to m_sweep_count sweeps. A body's
+    // response is split among its rows, so a body with many rows that only
+    // a few of them push converges slowly. The test reads the correction
+    // back to the host, so it runs every few sweeps.
+    constexpr IndexT check_interval = 4;
+    loose_resize(m_row_corrections, count);
+    Float correction = 0.0;
     for(IndexT i = 0; i < m_sweep_count && count > 0; ++i)
     {
         clear_impulses();
@@ -1219,9 +1366,28 @@ void ContactVelocityFilter::filter_velocity()
                m_friction_limit,
                m_rows.view(),
                m_fem_impulses.view(),
-               m_abd_impulses.view());
+               m_abd_impulses.view(),
+               m_row_corrections.view());
         apply_filter_impulses();
         add_to_total();
+        if((i + 1) % check_interval != 0 && i + 1 != m_sweep_count)
+            continue;
+        cuda_tool::DeviceReduce().Max(m_row_corrections.data(), m_max_correction.data(), count);
+        correction = m_max_correction;
+        if(correction <= m_tolerance)
+            break;
+    }
+    if(count > 0 && correction > m_tolerance && !m_warned_unconverged)
+    {
+        m_warned_unconverged = true;
+        logger::warn(
+            "Contact velocity filter: {} sweeps left a velocity correction of {} m/s "
+            "per sweep, above integrator/velocity_filter/tolerance {} m/s. Raise "
+            "integrator/velocity_filter/sweeps for full restitution and friction. "
+            "Shown once.",
+            m_sweep_count,
+            correction,
+            m_tolerance);
     }
 
     // the contact velocity change of the history
@@ -1254,5 +1420,10 @@ cuda_tool::CBufferView<Vector3> ContactVelocityFilter::fem_contact_velocities() 
 cuda_tool::CBufferView<Vector12> ContactVelocityFilter::abd_contact_velocities() const noexcept
 {
     return m_abd_contact_vs.view();
+}
+
+Float ContactVelocityFilter::newton_velocity_tol() const noexcept
+{
+    return m_naive ? std::numeric_limits<Float>::infinity() : m_newton_velocity_tol;
 }
 }  // namespace uipc::backend::cuda

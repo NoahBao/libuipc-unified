@@ -25,8 +25,10 @@
 
 #include <newton_tolerance/newton_tolerance_checker.h>
 #include <global_geometry/global_vertex_manager.h>
+#include <contact_system/contact_velocity_filter.h>
 #include <sim_engine.h>
 #include <uipc/geometry/attribute_slot.h>
+#include <algorithm>
 
 namespace uipc::backend::cuda
 {
@@ -36,6 +38,7 @@ class MaxTranslationChecker : public NewtonToleranceChecker
     using NewtonToleranceChecker::NewtonToleranceChecker;
 
     SimSystemSlot<GlobalVertexManager>      vertex_manager;
+    SimSystemSlot<ContactVelocityFilter>    velocity_filter;
     S<const geometry::AttributeSlot<Float>> dt_attr;
     Float                                   newton_velocity_tol   = 0.0;
     Float                                   velocity_tol_relative = 0.0;
@@ -49,9 +52,10 @@ class MaxTranslationChecker : public NewtonToleranceChecker
 
     void do_build(BuildInfo& info) override
     {
-        vertex_manager = require<GlobalVertexManager>();
-        auto& config   = world().scene().config();
-        dt_attr        = config.find<Float>("dt");
+        vertex_manager  = require<GlobalVertexManager>();
+        velocity_filter = find<ContactVelocityFilter>();
+        auto& config    = world().scene().config();
+        dt_attr         = config.find<Float>("dt");
         UIPC_ASSERT(dt_attr, "Scene config must have a 'dt' attribute.");
         auto newton_velocity_tol_attr = config.find<Float>("newton/velocity_tol");
         newton_velocity_tol = newton_velocity_tol_attr->view()[0];
@@ -85,6 +89,10 @@ class MaxTranslationChecker : public NewtonToleranceChecker
         Float vel_tol = newton_velocity_tol;
         if(velocity_tol_relative > 0.0)
             vel_tol = velocity_tol_relative * vertex_manager->scene_diagonal();
+        // The unified velocity filter reads the solve's contact impulses from
+        // the contact gradient, which needs the forces balanced more tightly.
+        if(velocity_filter)
+            vel_tol = std::min(vel_tol, velocity_filter->newton_velocity_tol());
         abs_tol          = vel_tol * dt_attr->view()[0];
         auto newton_iter = info.newton_iter();
         res              = info.launched() && newton_iter == 0 ?

@@ -1213,6 +1213,33 @@ and ends with `SimEngine::finish_stage()`.
   `tau^2 M^-1 f`. After the last stage, `filter_velocity` corrects the velocity
   with parallel mass-splitting sweeps. `correct_history` then removes the
   contact jump from the integrator history.
+- Each sweep writes every row's velocity correction, `|dj_n| / inv_normal_mobility`
+  plus the friction part; every 4 sweeps a device max-reduction reads the
+  largest back, and the loop stops once it is at most
+  `integrator/velocity_filter/tolerance` (1e-3 m/s), or after `sweeps` (16),
+  warning once. A body's response is split among all its rows, so a body with
+  many rows of which few push converges about 1/rows per sweep: the fixed 16
+  sweeps of before left two colliding chain-hung balls (`newtons_cradle`) at
+  49% of their kinetic energy at restitution 1, the same as at 0.
+- A row's restitution target uses `u_c`, the normal relative velocity the
+  solve's contact impulses gave it. `u_c` comes from the contacts between the
+  same two bodies only (`pair_key`; entries of both SDIRK2 stages, sorted by
+  pair in `filter_velocity`, summed per row in `setup_rows`). Contacts joining
+  more than two moving bodies (FEM triangles, where each vertex is a body)
+  keep the bodies' whole contact velocity. With the whole contact velocity, a
+  chain link pulled from both sides by a 33 t ball (`newtons_cradle`,
+  restitution 1) carried large impulses that cancel on it; the target read
+  them as an approach and bounced the link back by up to 18 m/s. Once the
+  sweeps converged (1024 sweeps, or dt 0.0025) the settling chains gained
+  1.1 MJ in 0.1 s, or blew up.
+- The filter reads the solve's contact impulses from the contact gradient at
+  the final positions (`accumulate_stage`), which matches the motion only when
+  Newton balanced the forces. Newton stops on step size, so near an
+  almost-closed barrier the gradient can be thousands of times the force that
+  acted; `correct_history` then shifts BDF2's stored positions by metres. So
+  `MaxTranslationChecker` caps the velocity tolerance at
+  `integrator/velocity_filter/newton_velocity_tol` (0.005 m/s) whenever the
+  filter exists and is not naive.
 - A contact is identified between assemblies by a hash of its vertices.
   Friction of a contact without a normal force in this step is removed.
 - The sweeps limit a loaded row's friction to

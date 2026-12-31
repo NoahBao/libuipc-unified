@@ -1,5 +1,31 @@
 # Handoff — Current State of the Repo
 
+> **Per-pair contact part (2026-12-28).** The unified filter's restitution
+> target took `u_c` from the bodies' whole contact velocity. On the cradle's
+> 102 kg chain links, pulled from both sides, that read cancelling tension
+> impulses as an approach: at restitution 1 the filter bounced the links up to
+> 18 m/s, and the chains gained 1.1 MJ in 0.1 s while settling (BDF2 dt
+> 0.0025) or blew up (SDIRK2, 1024 sweeps). The default 16-256 sweeps hid it
+> by not converging on the links. `u_c` now sums only the contacts between
+> the same two bodies (more than two bodies: as before). Both cases now hold
+> 2.71 MJ; two-ball hit energy kept: BDF1 97.3%, BDF2 99.1%, SDIRK2 94.3%,
+> Newmark 100.3%, SDIRK2 at 1024 sweeps 94.5%. Taking `u_c` from each row's
+> own impulse removed the gain too but cut the ball hit to 53% (BDF2): one
+> ball contact is spread over many facet rows. Still open: at dt 0.0025 the
+> BDF2 hit keeps only 62% (the striker keeps 0.97 m/s).
+
+> **Filter Newton tolerance (2026-12-27).** In `jenga` with BDF2 at 1024
+> filter sweeps, a settling 17 kg block got a 6,774 N·s solve contact impulse
+> (from the contact gradient) while moving under 1 mm; `correct_history`
+> shifted its stored `q_{n-1}` by 1.34 m, giving 67 m/s of false velocity that
+> decayed by 22 m/s per frame and spiked kinetic energy to 26.6 kJ when half
+> its contacts dropped out. Newton stops on step size, not on force balance.
+> With `newton/velocity_tol` 0.005 the impulse is 1.1 N·s and there is no
+> spike. New `integrator/velocity_filter/newton_velocity_tol` (0.005 m/s) caps
+> the Newton tolerance while the unified filter runs. Taking each body's
+> contact response from its motion (`M(q - q_tilde)/tau^2` minus the other
+> forces) was considered and not done.
+
 > **Version (2026-12-16).** The source version is 1.0.2 in CMake, xmake
 > and both Python packages. The most recent published wheel is 1.0.1.
 > Local builds and reruns of that wheel do not verify a new release batch.
