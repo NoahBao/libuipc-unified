@@ -26,6 +26,9 @@ namespace
         cuda_tool::BufferView<Vector3>   x_tildes,
         cuda_tool::CBufferView<Vector3>  gravity,
         cuda_tool::CBufferView<Vector3>  external_force_accs,
+        bool                             per_stage,
+        cuda_tool::CBufferView<Vector3>  stage_vs,
+        cuda_tool::BufferView<Vector3>   x_bars,
         int                              n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -55,14 +58,30 @@ namespace
             // The second stage starts after the first stage's contact jump.
             if(scheme.stage > 0 && contact_xs.size())
                 v_n += contact_xs(i) / scheme.tau();
-            scheme.known_state<Vector3>(
-                x_n, v_n, x_hs(i), v_hs(i), gravity(i) + external_force_accs(i), x_bar, v_bar);
+            const Vector3 a_ext = gravity(i) + external_force_accs(i);
+            if(per_stage && scheme.type == IntegratorType::SDIRK2 && scheme.stage == 1)
+            {
+                // Extrapolate from the corrected start of the step, held in
+                // the history, through the end of the first stage.
+                const Float omega = 1.0 / StageScheme::Xi - 1.0;
+                x_bar             = (1.0 - omega) * x_hs(i) + omega * xs(i);
+                v_bar = (1.0 - omega) * v_hs(i) + omega * stage_vs(i) + scheme.tau() * a_ext;
+            }
+            else
+            {
+                scheme.known_state<Vector3>(x_n, v_n, x_hs(i), v_hs(i), a_ext, x_bar, v_bar);
+            }
             x_tilde = x_bar + scheme.tau() * v_bar;
             for(int axis = 0; axis < 3; ++axis)
                 if(is_locked(fixed_dofs, i, axis))
+                {
                     x_tilde(axis) = x_n(axis);
+                    x_bar(axis)   = x_n(axis);
+                }
         }
         x_tildes(i) = x_tilde;
+        if(x_bars.size())
+            x_bars(i) = x_bar;
     }
 
     __global__ void FEMHigherOrderIntegrator_do_update_state_kernel(
@@ -78,11 +97,54 @@ namespace
         cuda_tool::BufferView<Vector3>   v_hs,
         cuda_tool::CBufferView<Vector3>  gravity,
         cuda_tool::CBufferView<Vector3>  external_force_accs,
+        bool                             per_stage,
+        cuda_tool::CBufferView<Vector3>  stage_vs,
+        cuda_tool::CBufferView<Vector3>  older_xs,
+        cuda_tool::CBufferView<Vector3>  older_vs,
+        cuda_tool::CBufferView<Vector3>  accelerations,
         int                              n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
         if(i >= n)
             return;
+        if(per_stage)
+        {
+            // The contact rules after the stage give the velocity and the
+            // history, see ContactVelocityFilter.
+            const Vector3 x       = xs(i);
+            const Vector3 x_n     = x_ns(i);
+            const Vector3 v_n     = v_ns(i);
+            const bool    dynamic = !is_fixed(i) && is_dynamic(i);
+            const bool    older   = dynamic && older_xs.size() && older_vs.size();
+            if(!scheme.is_last_stage())
+            {
+                x_hs(i) = older ? older_xs(i) : x_n;
+                v_hs(i) = older ? older_vs(i) : v_n;
+                return;
+            }
+            Vector3 v = dynamic && stage_vs.size() ? stage_vs(i) : Vector3((x - x_n) / scheme.h);
+            Vector3 x_h = x_n, v_h = v_n;
+            if(scheme.type == IntegratorType::BDF2 && older)
+            {
+                x_h = older_xs(i);
+                v_h = older_vs(i);
+            }
+            else if(scheme.type == IntegratorType::Newmark)
+            {
+                v_h = dynamic && accelerations.size() ? accelerations(i) : Vector3::Zero();
+            }
+            for(int axis = 0; axis < 3; ++axis)
+                if(is_locked(fixed_dofs, i, axis))
+                {
+                    v(axis)   = 0;
+                    x_h(axis) = x_n(axis);
+                    v_h(axis) = 0;
+                }
+            v_ns(i) = v;
+            x_hs(i) = x_h;
+            v_hs(i) = v_h;
+            return;
+        }
         const Vector3 x   = xs(i);
         const Vector3 x_n = x_ns(i);
         const Float   tau = scheme.tau();
@@ -182,10 +244,16 @@ class FEMHigherOrderIntegrator final : public FEMTimeIntegrator
                 info.x_tildes(),
                 info.gravities().cview(),
                 info.external_force_accs().cview(),
+                per_stage(),
+                per_stage() ? contact_filter->fem_stage_velocities() :
+                              cuda_tool::CBufferView<Vector3>{},
+                per_stage() ? contact_filter->fem_bars() : cuda_tool::BufferView<Vector3>{},
                 n);
             CUDA_TOOL_CHECK(cudaGetLastError());
         }
     }
+
+    bool per_stage() const { return contact_filter && contact_filter->per_stage(); }
 
     void do_update_state(UpdateVelocityInfo& info) override
     {
@@ -206,6 +274,15 @@ class FEMHigherOrderIntegrator final : public FEMTimeIntegrator
                 state->v_n_1s(),
                 info.gravities().cview(),
                 info.external_force_accs().cview(),
+                per_stage(),
+                per_stage() ? contact_filter->fem_stage_velocities() :
+                              cuda_tool::CBufferView<Vector3>{},
+                per_stage() ? contact_filter->fem_older_positions() :
+                              cuda_tool::CBufferView<Vector3>{},
+                per_stage() ? contact_filter->fem_older_velocities() :
+                              cuda_tool::CBufferView<Vector3>{},
+                per_stage() ? contact_filter->fem_accelerations() :
+                              cuda_tool::CBufferView<Vector3>{},
                 n);
             CUDA_TOOL_CHECK(cudaGetLastError());
         }

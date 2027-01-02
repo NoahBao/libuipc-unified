@@ -52,6 +52,22 @@ namespace
         qs(i) = q_temps(i) + alpha * dqs(i);
     }
 
+    // The quadratic shape energy about frozen_q, without its constant part.
+    __global__ void abd_line_search_reporter_frozen_shape_energy_kernel(
+        cuda_tool::CBufferView<Vector12>    qs,
+        cuda_tool::CBufferView<Vector12>    frozen_qs,
+        cuda_tool::CBufferView<Vector12>    frozen_gradients,
+        cuda_tool::CBufferView<Matrix12x12> frozen_hessians,
+        cuda_tool::BufferView<Float>        energies,
+        int                                 n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        const Vector12 d = qs(i) - frozen_qs(i);
+        energies(i)      = frozen_gradients(i).dot(d) + 0.5 * d.dot(frozen_hessians(i) * d);
+    }
+
     __global__ void abd_line_search_reporter_compute_energy_kernel(
         cuda_tool::CBufferView<IndexT> is_fixed,
         cuda_tool::CBufferView<IndexT> external_kinetic,
@@ -176,6 +192,26 @@ void ABDLineSearchReporter::Impl::compute_energy(LineSearcher::ComputeEnergyInfo
     }
 
     // Compute shape energy
+    if(abd().shape_frozen)
+    {
+        // the quadratic about frozen_q (ABDLinearSubsystem::freeze_shape())
+        body_id_to_shape_energy.resize_discard(body_count);
+        ABDLineSearchReporter::ComputeEnergyInfo this_info{side_streams};
+        auto k = abd_line_search_reporter_frozen_shape_energy_kernel;
+        int  n = (int)body_count;
+        if(n > 0)
+        {
+            k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, this_info.stream()>>>(
+                abd().body_id_to_q.cview(),
+                abd().frozen_q.cview(),
+                abd().frozen_shape_gradient.cview(),
+                abd().frozen_shape_hessian.cview(),
+                body_id_to_shape_energy.view(),
+                n);
+            CUDA_TOOL_CHECK(cudaGetLastError());
+        }
+    }
+    else
     {
         body_id_to_shape_energy.resize_discard(body_count);
 

@@ -1,5 +1,9 @@
 # Handoff — Current State of the Repo
 
+> **Version (2026-12-16).** The source version is 1.0.2 in CMake, xmake
+> and both Python packages. The most recent published wheel is 1.0.1.
+> Local builds and reruns of that wheel do not verify a new release batch.
+
 > **Per-pair contact part (2026-12-28).** The unified filter's restitution
 > target took `u_c` from the bodies' whole contact velocity. On the cradle's
 > 102 kg chain links, pulled from both sides, that read cancelling tension
@@ -14,6 +18,23 @@
 > ball contact is spread over many facet rows. Still open: at dt 0.0025 the
 > BDF2 hit keeps only 62% (the striker keeps 0.97 m/s).
 
+> **Cradle ball mesh (2026-12-28).** In the two-ball cradle hit (BDF2), the
+> hit kept momentum to 0.06% but only 79% of the kinetic energy. The contact
+> impulse was tilted 6.7 degrees from the centre line, matching the facets
+> of `ball.msh` that face the neighbour (normals tilted 4.3 degrees on
+> average, 6.7 at most; its surface points sit 1-3 cm inside the 2 m radius).
+> That spun the striking ball up by 17 kJ of 250. Moving the sphere's surface
+> points onto the radius kept 94%; also splitting every tet into 8 (surface
+> midpoints on the sphere) kept 98%, and a second level did not add more.
+> Five balls with the once-refined ball: last ball swings 2.26-2.74 m (ideal
+> 3.12), against 1.5-1.8 m with `ball.msh`. The refined ball is
+> `assets/sim_data/tetmesh/ball_fine.msh` (11,134 vertices, 56,448 tets),
+> the default of the new `"ball_mesh"` setting in `cradle.json` (assets file
+> name or absolute path). Made by snapping boundary vertices with r > 1.9 and
+> y < -0.1 (the loop joins above) onto the sphere around (0, -2, 0), then one
+> 1:8 split with boundary-edge midpoints on that sphere also snapped. Heavier links
+> (density 32000) made the filter converge but did not improve the transfer.
+
 > **Filter Newton tolerance (2026-12-27).** In `jenga` with BDF2 at 1024
 > filter sweeps, a settling 17 kg block got a 6,774 N·s solve contact impulse
 > (from the contact gradient) while moving under 1 mm; `correct_history`
@@ -26,9 +47,41 @@
 > contact response from its motion (`M(q - q_tilde)/tau^2` minus the other
 > forces) was considered and not done.
 
-> **Version (2026-12-16).** The source version is 1.0.2 in CMake, xmake
-> and both Python packages. The most recent published wheel is 1.0.1.
-> Local builds and reruns of that wheel do not verify a new release batch.
+> **Newton's cradle example (2026-12-27).** `apps/examples/newtons_cradle`
+> hangs a row of `ball.msh` balls from chains of `link.msh` links, as in
+> `wrecking_ball`, set by `cradle.json` (or `--cradle <file>`): ball count,
+> balls raised and angle, links per chain, ball gap, densities, stiffness.
+> The filter's restitution defaults to 1 there. A ball has many contact
+> rows (facets plus its loop on the chain) and the filter divides each body's
+> response among its rows, so at the old fixed 16 sweeps two colliding balls
+> kept 49% of their kinetic energy at restitution 1, the same as at 0 (64
+> sweeps: 78%, 256: 79%, 1024: 83%; the BDF1 solve itself makes the one-step
+> impact inelastic). The filter now sweeps until converged (2026-12-27,
+> `integrator/velocity_filter/tolerance`, `sweeps` the maximum). Hooked pieces touch at 1.10 m between
+> centres (beyond it the wires pass through each other), so pieces are
+> 1.1 - 1.5 `d_hat` apart; `wrecking_ball`'s 0.9 m leaves 0.2 m of slack per
+> joint, and the balls dropped and bobbed ~0.25 m (now 0.07-0.09 m).
+> Defaults 100 MPa and a 0.1 m gap: with 10 MPa the 32 t balls stretch the
+> chains ~0.5 m, and with a 0.02 m gap (crossed in under one step at 3.8 m/s)
+> the impact spreads over the whole row. The example stops if `world` is
+> invalid after init or a step (`jenga`'s loop would print frame 0 forever).
+
+> **Jenga example (2026-12-26).** `apps/examples/jenga` builds an 18-level
+> tower of affine-body blocks (Jenga scaled 10x, `d_hat` 0.005) from
+> `jenga.json` (or `--tower <file>`): block size, gaps, blocks already
+> missing, and one block knocked out along its length. Defaults: level 2 has
+> its slot-0 block missing; its middle block starts 0.2 m out, and a steel
+> striker (0.5 x 0.12 x 0.12 m, an initial `velocity` on its instance) flies
+> through the channel behind it on an arc that peaks at the block, hitting it
+> at 15 m/s at 0.25 s; the block leaves at ~9 m/s and the tower tips into the
+> gap and falls (BDF1, friction 0.4). This replaced a `SoftTransformConstraint`
+> pull (2026-12-27): when the constraint let go, BDF2's two-step velocity
+> history carried the pull's final deceleration on, so the free block slid
+> back at (3 v_n - v_{n-1}) / 2 = -2.2 m/s. Levels must start more than
+> `d_hat` apart, or the barrier throws the top blocks. With the heavy striker
+> the settling frames show contact-energy spikes of ~0.9-1.6 kJ (no visible
+> motion); `newton/velocity_tol` 0.005 removes them (BDF2: 67 J). Newmark
+> needs dt 0.0025 here, as with the pull.
 
 > **Filter friction limit (2026-12-22).** The filter's friction limit is now
 > `max(mu * normal impulse, |friction of the solve|)`

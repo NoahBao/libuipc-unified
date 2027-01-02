@@ -214,6 +214,14 @@ class AffineBodyDynamics : public SimSystem
         SimSystemSlotCollection<AffineBodyConstitution> constitutions;
         SimSystemSlot<AffineBodyKinetic> kinetic;  // ABD Kinetic, only one allowed
 
+        // While shape_frozen, the shape energy of every body is its quadratic
+        // about frozen_q: E = g.d + 1/2 d.H d with d = q - frozen_q (see
+        // ABDLinearSubsystem::freeze_shape()).
+        bool                                 shape_frozen = false;
+        cuda_tool::DeviceBuffer<Vector12>    frozen_q;
+        cuda_tool::DeviceBuffer<Vector12>    frozen_shape_gradient;
+        cuda_tool::DeviceBuffer<Matrix12x12> frozen_shape_hessian;
+
         SizeT abd_geo_count    = 0;
         SizeT abd_body_count   = 0;
         SizeT abd_vertex_count = 0;

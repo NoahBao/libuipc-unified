@@ -140,6 +140,50 @@ namespace
         dst.segment<3>(i * 3).atomic_add(G3);
     }
 
+    // H d of the frozen reporter Hessian (upper-triangle blocks, the lower
+    // ones are dropped as by the BCOO conversion), d = x - x0.
+    __global__ void FEMLinearSubsystem_frozen_product_kernel(
+        cuda_tool::CTripletMatrixView<Float, 3, 3> H,
+        cuda_tool::CBufferView<Vector3>            xs,
+        cuda_tool::CBufferView<Vector3>            x0s,
+        cuda_tool::BufferView<Vector3>             out,
+        int                                        offset,
+        int                                        n)
+    {
+        int t = blockIdx.x * blockDim.x + threadIdx.x;
+        if(t >= n)
+            return;
+        const int I = offset + t;
+        const int i = H.row_indices()(I);
+        const int j = H.col_indices()(I);
+        if(i < 0 || j < 0 || i > j)
+            return;
+        const Matrix3x3 B  = H.values()(I);
+        const Vector3   Bd = B * (xs(j) - x0s(j));
+        for(int k = 0; k < 3; ++k)
+            atomicAdd(&out(i)(k), Bd(k));
+        if(i != j)
+        {
+            const Vector3 Btd = B.transpose() * (xs(i) - x0s(i));
+            for(int k = 0; k < 3; ++k)
+                atomicAdd(&out(j)(k), Btd(k));
+        }
+    }
+
+    __global__ void FEMLinearSubsystem_add_frozen_gradients_kernel(
+        cuda_tool::DenseVectorView<Float>  dst,
+        cuda_tool::CDenseVectorView<Float> g0,
+        cuda_tool::CBufferView<Vector3>    products,
+        cuda_tool::CBufferView<IndexT>     is_fixed,
+        int                                n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n || is_fixed(i))
+            return;
+        const Vector3 g = g0.segment<3>(i * 3).as_eigen() + products(i);
+        dst.segment<3>(i * 3).atomic_add(g);
+    }
+
     // Copy the prelaunched kinetic/reporter Hessians (FEM-local indices) into
     // the subsystem's range of the global system, applying on the way the
     // fixed-vertex rule of FEMLinearSubsystem_assemble_k2_kernel (which then
@@ -513,6 +557,9 @@ void FEMLinearSubsystem::Impl::prelaunch_assembly(GlobalLinearSystem::PrelaunchI
         return;
     }
     prelaunched       = false;
+    // a frozen solve assembles the stored quadratic in assemble()
+    if(fem().elastic_frozen)
+        return;
     auto vertex_count = fem().xs.size();
     // Without vertices nothing is launched. With vertices the kinetic
     // Hessians make the system non-empty, so the next assemble() always
@@ -917,6 +964,89 @@ void FEMLinearSubsystem::Impl::_assemble_kinetic_reporter_gradients(GlobalLinear
     }
 }
 
+void FEMLinearSubsystem::Impl::_assemble_frozen_gradients(GlobalLinearSystem::DiagInfo& info)
+{
+    const int n = (int)fem().xs.size();
+    {
+        auto k  = FEMLinearSubsystem_assemble_kinetic_kernel;
+        int  nk = (int)kinetic_gradients.doublet_count();
+        if(nk > 0)
+        {
+            k<<<cuda_tool::best_grid_dim(nk, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
+                info.gradients(), kinetic_gradients.cview(), fem().is_fixed.cview(), nk);
+            CUDA_TOOL_CHECK(cudaGetLastError());
+        }
+    }
+    if(n == 0)
+        return;
+    auto& P = fem().frozen_products;
+    P.resize_discard(n);
+    P.fill(Vector3::Zero());
+    const int count = (int)fem().frozen_hessians.triplet_count() - n;
+    if(count > 0)
+    {
+        auto k = FEMLinearSubsystem_frozen_product_kernel;
+        k<<<cuda_tool::best_grid_dim(count, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
+            fem().frozen_hessians.cview(), fem().xs.cview(), fem().frozen_xs.cview(), P.view(), n, count);
+        CUDA_TOOL_CHECK(cudaGetLastError());
+    }
+    auto k = FEMLinearSubsystem_add_frozen_gradients_kernel;
+    k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
+        info.gradients(), fem().frozen_gradients.cview(), P.cview(), fem().is_fixed.cview(), n);
+    CUDA_TOOL_CHECK(cudaGetLastError());
+}
+
+void FEMLinearSubsystem::Impl::freeze_elastic(bool frozen)
+{
+    auto& F = fem();
+    if(!frozen)
+    {
+        F.elastic_frozen = false;
+        return;
+    }
+    UIPC_ASSERT(!F.elastic_frozen, "The FEM elastic energy is frozen already");
+    const SizeT n = F.xs.size();
+    F.frozen_xs.resize_discard(n);
+    cuda_tool::BufferLaunch().copy<Vector3>(F.frozen_xs.view(), std::as_const(F.xs).view());
+
+    // the gradient and Hessian of the kinetic term and the reporters at the
+    // current positions, FEM-local indices
+    _report_reporter_extents(false);
+    _prepare_gradient_buffers();
+    const SizeT count = n + reporter_hessian_offsets_counts.total_count();
+    auto&       H     = F.frozen_hessians;
+    if(H.triplet_capacity() < count)
+        H.reserve_triplets_discard(count);
+    H.resize_triplets_discard(count);
+    H.reshape((int)n, (int)n);
+    if(count > 0)
+    {
+        auto view = H.view();
+        view.row_indices().fill(-1);
+        _compute_kinetic(false, view, nullptr);
+        _compute_reporters(false, view, nullptr);
+    }
+
+    F.frozen_gradients.resize_discard(3 * n);
+    F.frozen_gradients.fill(0.0);
+    {
+        auto k  = FEMLinearSubsystem_assemble_reporters_kernel;
+        int  ng = (int)reporter_gradients.doublet_count();
+        if(ng > 0)
+        {
+            k<<<cuda_tool::best_grid_dim(ng, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
+                F.frozen_gradients.view(), reporter_gradients.cview(), F.is_fixed.cview(), ng);
+            CUDA_TOOL_CHECK(cudaGetLastError());
+        }
+    }
+    F.elastic_frozen = true;
+}
+
+void FEMLinearSubsystem::freeze_elastic(bool frozen)
+{
+    m_impl.freeze_elastic(frozen);
+}
+
 void FEMLinearSubsystem::Impl::_gather_prelaunched_hessians(IndexT& hess_offset,
                                                             GlobalLinearSystem::DiagInfo& info)
 {
@@ -1013,6 +1143,27 @@ void FEMLinearSubsystem::Impl::assemble(GlobalLinearSystem::DiagInfo& info)
         {
             _gather_prelaunched_hessians(hess_offset, info);
         }
+        else if(fem().elastic_frozen)
+        {
+            // the kinetic term as usual (its Hessian is constant), the
+            // reporters' quadratic about frozen_xs
+            const IndexT n = fem().xs.size();
+            const IndexT frozen_count = (IndexT)fem().frozen_hessians.triplet_count();
+            UIPC_ASSERT(frozen_count == n + (IndexT)reporter_hessian_offsets_counts.total_count(),
+                        "FEM reporter extents changed while the elastic energy is frozen");
+            _compute_kinetic(true, info.hessians().subview(0, 0), nullptr);
+            if(!info.gradient_only() && frozen_count > 0)
+            {
+                auto k = FEMLinearSubsystem_gather_prelaunched_hessians_kernel;
+                k<<<cuda_tool::best_grid_dim(frozen_count, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
+                    fem().frozen_hessians.cview(),
+                    info.hessians().subview(0, frozen_count),
+                    fem().is_fixed.cview(),
+                    frozen_count);
+                CUDA_TOOL_CHECK(cudaGetLastError());
+                hess_offset += frozen_count;
+            }
+        }
         else
         {
             IndexT hess_count =
@@ -1023,7 +1174,9 @@ void FEMLinearSubsystem::Impl::assemble(GlobalLinearSystem::DiagInfo& info)
             _compute_reporters(info.gradient_only(), info.hessians().subview(0, hess_count), nullptr);
             hess_offset += hess_count;
         }
-        if(!use_in_place)
+        if(fem().elastic_frozen && !use_prelaunch)
+            _assemble_frozen_gradients(info);
+        else if(!use_in_place)
             _assemble_kinetic_reporter_gradients(info);
     }
     // the gathered prefix already holds the fixed-vertex blocks

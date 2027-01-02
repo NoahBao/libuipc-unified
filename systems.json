@@ -8,11 +8,22 @@
     "sim_systems": [
         {
             "engine_aware": false,
-            "name": "class uipc::backend::cuda::ABDBDF1Integrator",
+            "name": "class uipc::backend::cuda::ABDALStiffnessEstimator",
             "strong_deps": [
-                "class uipc::backend::cuda::TimeIntegratorManager",
+                "class uipc::backend::cuda::GlobalActiveSetManager",
                 "class uipc::backend::cuda::AffineBodyDynamics",
-                "class uipc::backend::cuda::BDF1Flag"
+                "class uipc::backend::cuda::AffineBodyVertexReporter"
+            ],
+            "valid": true,
+            "weak_deps": []
+        },
+        {
+            "engine_aware": false,
+            "name": "class uipc::backend::cuda::ABDActiveSetReporter",
+            "strong_deps": [
+                "class uipc::backend::cuda::GlobalActiveSetManager",
+                "class uipc::backend::cuda::AffineBodyDynamics",
+                "class uipc::backend::cuda::AffineBodyVertexReporter"
             ],
             "valid": true,
             "weak_deps": []
@@ -24,7 +35,9 @@
                 "class uipc::backend::cuda::AffineBodyDynamics"
             ],
             "valid": true,
-            "weak_deps": []
+            "weak_deps": [
+                "class uipc::backend::cuda::HigherOrderFlag"
+            ]
         },
         {
             "engine_aware": false,
@@ -46,6 +59,20 @@
             ],
             "valid": true,
             "weak_deps": []
+        },
+        {
+            "engine_aware": false,
+            "name": "class uipc::backend::cuda::ABDHigherOrderIntegrator",
+            "strong_deps": [
+                "class uipc::backend::cuda::TimeIntegratorManager",
+                "class uipc::backend::cuda::AffineBodyDynamics",
+                "class uipc::backend::cuda::HigherOrderFlag",
+                "class uipc::backend::cuda::ABDBDF2State"
+            ],
+            "valid": true,
+            "weak_deps": [
+                "class uipc::backend::cuda::ContactVelocityFilter"
+            ]
         },
         {
             "engine_aware": false,
@@ -82,10 +109,84 @@
         },
         {
             "engine_aware": false,
-            "name": "class uipc::backend::cuda::AffineBodyBDF1Kinetic",
+            "name": "class uipc::backend::cuda::ALIPCPipelineFlag",
+            "strong_deps": [],
+            "valid": true,
+            "weak_deps": []
+        },
+        {
+            "engine_aware": false,
+            "name": "class uipc::backend::cuda::ALSimplexFrictionalContact",
             "strong_deps": [
-                "class uipc::backend::cuda::AffineBodyDynamics",
-                "class uipc::backend::cuda::BDF1Flag"
+                "class uipc::backend::cuda::GlobalDyTopoEffectManager",
+                "class uipc::backend::cuda::GlobalContactManager",
+                "class uipc::backend::cuda::ALIPCPipelineFlag",
+                "class uipc::backend::cuda::GlobalContactManager",
+                "class uipc::backend::cuda::GlobalVertexManager",
+                "class uipc::backend::cuda::GlobalSimplicialSurfaceManager",
+                "class uipc::backend::cuda::GlobalActiveSetManager"
+            ],
+            "valid": true,
+            "weak_deps": []
+        },
+        {
+            "engine_aware": false,
+            "name": "class uipc::backend::cuda::ALSimplexNormalContact",
+            "strong_deps": [
+                "class uipc::backend::cuda::GlobalDyTopoEffectManager",
+                "class uipc::backend::cuda::GlobalContactManager",
+                "class uipc::backend::cuda::ALIPCPipelineFlag",
+                "class uipc::backend::cuda::GlobalContactManager",
+                "class uipc::backend::cuda::GlobalVertexManager",
+                "class uipc::backend::cuda::GlobalSimplicialSurfaceManager",
+                "class uipc::backend::cuda::GlobalActiveSetManager"
+            ],
+            "valid": true,
+            "weak_deps": []
+        },
+        {
+            "engine_aware": false,
+            "name": "class uipc::backend::cuda::ALVertexHalfPlaneFrictionalContact",
+            "strong_deps": [
+                "class uipc::backend::cuda::GlobalDyTopoEffectManager",
+                "class uipc::backend::cuda::GlobalContactManager",
+                "class uipc::backend::cuda::ALIPCPipelineFlag",
+                "class uipc::backend::cuda::GlobalContactManager",
+                "class uipc::backend::cuda::GlobalVertexManager",
+                "class uipc::backend::cuda::GlobalSimplicialSurfaceManager",
+                "class uipc::backend::cuda::GlobalActiveSetManager",
+                "class uipc::backend::cuda::HalfPlaneVertexReporter",
+                "class uipc::backend::cuda::HalfPlane"
+            ],
+            "valid": true,
+            "weak_deps": []
+        },
+        {
+            "engine_aware": false,
+            "name": "class uipc::backend::cuda::ALVertexHalfPlaneNormalContact",
+            "strong_deps": [
+                "class uipc::backend::cuda::GlobalDyTopoEffectManager",
+                "class uipc::backend::cuda::GlobalContactManager",
+                "class uipc::backend::cuda::ALIPCPipelineFlag",
+                "class uipc::backend::cuda::GlobalContactManager",
+                "class uipc::backend::cuda::GlobalVertexManager",
+                "class uipc::backend::cuda::GlobalSimplicialSurfaceManager",
+                "class uipc::backend::cuda::GlobalActiveSetManager"
+            ],
+            "valid": true,
+            "weak_deps": []
+        },
+        {
+            "engine_aware": false,
+            "name": "class uipc::backend::cuda::ALVertexHalfPlaneTrajectoryFilter",
+            "strong_deps": [
+                "class uipc::backend::cuda::GlobalVertexManager",
+                "class uipc::backend::cuda::GlobalSimplicialSurfaceManager",
+                "class uipc::backend::cuda::GlobalContactManager",
+                "class uipc::backend::cuda::HalfPlane",
+                "class uipc::backend::cuda::HalfPlaneVertexReporter",
+                "class uipc::backend::cuda::GlobalTrajectoryFilter",
+                "class uipc::backend::cuda::ALIPCPipelineFlag"
             ],
             "valid": true,
             "weak_deps": []
@@ -119,6 +220,17 @@
         },
         {
             "engine_aware": false,
+            "name": "class uipc::backend::cuda::AffineBodyHigherOrderKinetic",
+            "strong_deps": [
+                "class uipc::backend::cuda::AffineBodyDynamics",
+                "class uipc::backend::cuda::HigherOrderFlag",
+                "class uipc::backend::cuda::TimeIntegratorManager"
+            ],
+            "valid": true,
+            "weak_deps": []
+        },
+        {
+            "engine_aware": false,
             "name": "class uipc::backend::cuda::AffineBodyStateAccessor",
             "strong_deps": [
                 "class uipc::backend::cuda::AffineBodyDynamics",
@@ -126,7 +238,9 @@
                 "class uipc::backend::cuda::GlobalJointDofManager"
             ],
             "valid": true,
-            "weak_deps": []
+            "weak_deps": [
+                "class uipc::backend::cuda::HigherOrderFlag"
+            ]
         },
         {
             "engine_aware": false,
@@ -153,13 +267,6 @@
         },
         {
             "engine_aware": false,
-            "name": "class uipc::backend::cuda::BDF1Flag",
-            "strong_deps": [],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
             "name": "class uipc::backend::cuda::ContactExporterManager",
             "strong_deps": [],
             "valid": true,
@@ -181,8 +288,10 @@
                 "class uipc::backend::cuda::FiniteElementVertexReporter",
                 "class uipc::backend::cuda::AffineBodyDynamics",
                 "class uipc::backend::cuda::ABDLinearSubsystem",
+                "class uipc::backend::cuda::FEMLinearSubsystem",
                 "class uipc::backend::cuda::AffineBodyVertexReporter",
-                "class uipc::backend::cuda::HalfPlaneVertexReporter"
+                "class uipc::backend::cuda::HalfPlaneVertexReporter",
+                "class uipc::backend::cuda::ALIPCPipelineFlag"
             ]
         },
         {
@@ -206,27 +315,27 @@
         },
         {
             "engine_aware": false,
-            "name": "class uipc::backend::cuda::EasyVertexHalfPlaneTrajectoryFilter",
-            "strong_deps": [
-                "class uipc::backend::cuda::GlobalVertexManager",
-                "class uipc::backend::cuda::GlobalSimplicialSurfaceManager",
-                "class uipc::backend::cuda::GlobalContactManager",
-                "class uipc::backend::cuda::HalfPlane",
-                "class uipc::backend::cuda::HalfPlaneVertexReporter",
-                "class uipc::backend::cuda::GlobalTrajectoryFilter",
-                "class uipc::backend::cuda::IPCPipelineFlag"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
             "name": "class uipc::backend::cuda::EnergyReport",
             "strong_deps": [
                 "class uipc::backend::cuda::LineSearcher"
             ],
             "valid": true,
             "weak_deps": []
+        },
+        {
+            "engine_aware": true,
+            "name": "class uipc::backend::cuda::GlobalActiveSetManager",
+            "strong_deps": [
+                "class uipc::backend::cuda::ALIPCPipelineFlag",
+                "class uipc::backend::cuda::GlobalTrajectoryFilter",
+                "class uipc::backend::cuda::GlobalVertexManager",
+                "class uipc::backend::cuda::GlobalSimplicialSurfaceManager",
+                "class uipc::backend::cuda::TimeIntegratorManager"
+            ],
+            "valid": true,
+            "weak_deps": [
+                "class uipc::backend::cuda::HalfPlane"
+            ]
         },
         {
             "engine_aware": true,
@@ -340,68 +449,8 @@
         },
         {
             "engine_aware": false,
-            "name": "class uipc::backend::cuda::IPCPipelineFlag",
+            "name": "class uipc::backend::cuda::HigherOrderFlag",
             "strong_deps": [],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::IPCSimplexFrictionalContact",
-            "strong_deps": [
-                "class uipc::backend::cuda::GlobalDyTopoEffectManager",
-                "class uipc::backend::cuda::GlobalContactManager",
-                "class uipc::backend::cuda::GlobalTrajectoryFilter",
-                "class uipc::backend::cuda::GlobalContactManager",
-                "class uipc::backend::cuda::GlobalVertexManager",
-                "class uipc::backend::cuda::IPCPipelineFlag"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::IPCSimplexNormalContact",
-            "strong_deps": [
-                "class uipc::backend::cuda::GlobalDyTopoEffectManager",
-                "class uipc::backend::cuda::GlobalContactManager",
-                "class uipc::backend::cuda::GlobalTrajectoryFilter",
-                "class uipc::backend::cuda::GlobalContactManager",
-                "class uipc::backend::cuda::GlobalVertexManager",
-                "class uipc::backend::cuda::IPCPipelineFlag"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::IPCVertexHalfPlaneFrictionalContact",
-            "strong_deps": [
-                "class uipc::backend::cuda::GlobalDyTopoEffectManager",
-                "class uipc::backend::cuda::GlobalContactManager",
-                "class uipc::backend::cuda::GlobalTrajectoryFilter",
-                "class uipc::backend::cuda::GlobalContactManager",
-                "class uipc::backend::cuda::GlobalVertexManager",
-                "class uipc::backend::cuda::HalfPlaneVertexReporter",
-                "class uipc::backend::cuda::IPCPipelineFlag",
-                "class uipc::backend::cuda::HalfPlane"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::IPCVertexHalfPlaneNormalContact",
-            "strong_deps": [
-                "class uipc::backend::cuda::GlobalDyTopoEffectManager",
-                "class uipc::backend::cuda::GlobalContactManager",
-                "class uipc::backend::cuda::GlobalTrajectoryFilter",
-                "class uipc::backend::cuda::GlobalContactManager",
-                "class uipc::backend::cuda::GlobalVertexManager",
-                "class uipc::backend::cuda::HalfPlaneVertexReporter",
-                "class uipc::backend::cuda::IPCPipelineFlag",
-                "class uipc::backend::cuda::HalfPlane"
-            ],
             "valid": true,
             "weak_deps": []
         },
@@ -445,7 +494,9 @@
                 "class uipc::backend::cuda::GlobalVertexManager"
             ],
             "valid": true,
-            "weak_deps": []
+            "weak_deps": [
+                "class uipc::backend::cuda::ContactVelocityFilter"
+            ]
         },
         {
             "engine_aware": true,
@@ -464,113 +515,13 @@
             "weak_deps": []
         },
         {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::SimplexFrictionalContactEEExporter",
-            "strong_deps": [
-                "class uipc::backend::cuda::ContactExporterManager",
-                "class uipc::backend::cuda::IPCSimplexFrictionalContact"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::SimplexFrictionalContactPEExporter",
-            "strong_deps": [
-                "class uipc::backend::cuda::ContactExporterManager",
-                "class uipc::backend::cuda::IPCSimplexFrictionalContact"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::SimplexFrictionalContactPPExporter",
-            "strong_deps": [
-                "class uipc::backend::cuda::ContactExporterManager",
-                "class uipc::backend::cuda::IPCSimplexFrictionalContact"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::SimplexFrictionalContactPTExporter",
-            "strong_deps": [
-                "class uipc::backend::cuda::ContactExporterManager",
-                "class uipc::backend::cuda::IPCSimplexFrictionalContact"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::SimplexNormalContactEEExporter",
-            "strong_deps": [
-                "class uipc::backend::cuda::ContactExporterManager",
-                "class uipc::backend::cuda::IPCSimplexNormalContact"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::SimplexNormalContactPEExporter",
-            "strong_deps": [
-                "class uipc::backend::cuda::ContactExporterManager",
-                "class uipc::backend::cuda::IPCSimplexNormalContact"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::SimplexNormalContactPPExporter",
-            "strong_deps": [
-                "class uipc::backend::cuda::ContactExporterManager",
-                "class uipc::backend::cuda::IPCSimplexNormalContact"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::SimplexNormalContactPTExporter",
-            "strong_deps": [
-                "class uipc::backend::cuda::ContactExporterManager",
-                "class uipc::backend::cuda::IPCSimplexNormalContact"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
             "engine_aware": true,
             "name": "class uipc::backend::cuda::TimeIntegratorManager",
             "strong_deps": [],
             "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::VertexHalfPlaneFrictionalContactExporter",
-            "strong_deps": [
-                "class uipc::backend::cuda::ContactExporterManager",
-                "class uipc::backend::cuda::IPCVertexHalfPlaneFrictionalContact",
-                "class uipc::backend::cuda::HalfPlaneVertexReporter"
-            ],
-            "valid": true,
-            "weak_deps": []
-        },
-        {
-            "engine_aware": false,
-            "name": "class uipc::backend::cuda::VertexHalfPlaneNormalContactExporter",
-            "strong_deps": [
-                "class uipc::backend::cuda::ContactExporterManager",
-                "class uipc::backend::cuda::IPCVertexHalfPlaneNormalContact",
-                "class uipc::backend::cuda::HalfPlaneVertexReporter"
-            ],
-            "valid": true,
-            "weak_deps": []
+            "weak_deps": [
+                "class uipc::backend::cuda::HigherOrderFlag"
+            ]
         }
     ]
 }

@@ -57,6 +57,7 @@ class ContactTabular::Impl
         m_friction_rates = m_models.create<Float>("friction_rate");
         m_resistances    = m_models.create<Float>("resistance");
         m_is_enabled     = m_models.create<IndexT>("is_enabled");
+        m_restitutions   = m_models.create<Float>("restitution", NoRestitution);
 
         // reserve the memory for contact models.
         m_models.reserve(m_model_capacity);
@@ -135,6 +136,7 @@ class ContactTabular::Impl
         view(*m_friction_rates)[index] = friction_rate;
         view(*m_resistances)[index]    = resistance;
         view(*m_is_enabled)[index]     = enable;
+        view(*m_restitutions)[index]   = config_restitution(config);
         if(index == 0)
             m_default_model_user_set = true;
 
@@ -169,8 +171,12 @@ class ContactTabular::Impl
         auto friction_rate = m_friction_rates->view()[idx];
         auto resistance    = m_resistances->view()[idx];
         bool enable        = m_is_enabled->view()[idx];
+        Float restitution  = m_restitutions->view()[idx];
 
-        return ContactModel{Vector2i{i, j}, friction_rate, resistance, enable, Json::object()};
+        Json config = Json::object();
+        if(restitution >= 0.0)
+            config["restitution"] = restitution;
+        return ContactModel{Vector2i{i, j}, friction_rate, resistance, enable, config};
     }
 
     void default_model(Float friction_rate, Float resistance, bool enable, const Json& config)
@@ -180,6 +186,7 @@ class ContactTabular::Impl
         view(*m_friction_rates)[0] = friction_rate;
         view(*m_resistances)[0]    = resistance;
         view(*m_is_enabled)[0]     = enable;
+        view(*m_restitutions)[0]   = config_restitution(config);
         m_default_model_user_set   = true;
     }
 
@@ -204,14 +211,45 @@ class ContactTabular::Impl
 
     static Json default_config() noexcept { return Json::object(); }
 
+    // A model without its own restitution uses
+    // integrator/velocity_filter/restitution.
+    static constexpr Float NoRestitution = -1.0;
+
+    // The only per-model key is "restitution", a number in [0, 1].
     static void validate_config(const Json& config, std::string_view caller)
     {
-        UIPC_ASSERT_THROW(config.is_object() && config.empty(),
-                          "{} does not define per-model config keys; expected an empty "
-                          "object, got {}. Use friction_rate, resistance, and enable for "
-                          "supported contact behavior.",
+        UIPC_ASSERT_THROW(config.is_object(),
+                          "{} expects a config object, got {}.",
                           caller,
                           config.dump());
+        for(auto& [key, value] : config.items())
+        {
+            UIPC_ASSERT_THROW(key == "restitution",
+                              "{} does not define the config key \"{}\"; the only "
+                              "per-model key is \"restitution\". Use friction_rate, "
+                              "resistance, and enable for other contact behavior.",
+                              caller,
+                              key);
+            UIPC_ASSERT_THROW(value.is_number() && value.get<Float>() >= 0.0
+                                  && value.get<Float>() <= 1.0,
+                              "{}: restitution must be a number in [0, 1], got {}.",
+                              caller,
+                              value.dump());
+        }
+    }
+
+    static Float config_restitution(const Json& config)
+    {
+        auto it = config.find("restitution");
+        return it == config.end() ? NoRestitution : it->get<Float>();
+    }
+
+    // Scenes saved before per-model restitution have no such attribute.
+    void find_restitutions()
+    {
+        m_restitutions = m_models.find<Float>("restitution");
+        if(!m_restitutions)
+            m_restitutions = m_models.create<Float>("restitution", NoRestitution);
     }
 
     vector<ContactElement>        m_elements;
@@ -223,6 +261,7 @@ class ContactTabular::Impl
     mutable S<geometry::AttributeSlot<Vector2i>> m_topo;
     mutable S<geometry::AttributeSlot<Float>>    m_friction_rates;
     mutable S<geometry::AttributeSlot<Float>>    m_resistances;
+    mutable S<geometry::AttributeSlot<Float>>    m_restitutions;
 
     bool                                       m_default_model_user_set = false;
     mutable S<geometry::AttributeSlot<IndexT>> m_is_enabled;
@@ -255,6 +294,7 @@ class ContactTabular::Impl
         UIPC_ASSERT_THROW(m_resistances, "Contact model resistances is not found, please check the attribute collection.");
         m_is_enabled = m_models.find<IndexT>("is_enabled");
         UIPC_ASSERT_THROW(m_is_enabled, "Contact model is_enabled is not found, please check the attribute collection.");
+        find_restitutions();
 
         m_model_map.clear();
         auto topo_view = m_topo->view();
@@ -282,6 +322,7 @@ class ContactTabular::Impl
         UIPC_ASSERT_THROW(m_resistances, "Contact model resistances is not found, please check the attribute collection.");
         m_is_enabled = m_models.find<IndexT>("is_enabled");
         UIPC_ASSERT_THROW(m_is_enabled, "Contact model is_enabled is not found, please check the attribute collection.");
+        find_restitutions();
 
         m_model_map.clear();
         auto topo_view = m_topo->view();

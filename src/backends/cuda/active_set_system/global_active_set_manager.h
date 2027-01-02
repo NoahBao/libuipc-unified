@@ -22,6 +22,28 @@ class GlobalActiveSetManager final : public SimSystem
 
     class Impl;
 
+    // One constraint of the active set, d(x) = grad . x + offset >= 0, where
+    // d is the distance beyond thickness and d_hat. The rows are the
+    // vertex-half-plane pairs, then point-triangle, then edge-edge.
+    struct Row
+    {
+        enum Kind : IndexT
+        {
+            PH = 0,
+            PT = 1,
+            EE = 2
+        };
+        Vector4i vertices = Vector4i::Constant(-1);  // PH: (vertex, -1, -1, -1)
+        Vector12 grad     = Vector12::Zero();        // PH: the first three
+        Float    offset   = 0.0;
+        Float    lambda   = 0.0;  // the multiplier
+        IndexT   kind     = PH;
+        IndexT   plane    = -1;  // PH: the half plane
+    };
+
+    // The row offset that keeps a prescribed row out of an extra solve.
+    static constexpr Float InactiveRowOffset = 1e30;
+
     class NonPenetratePositionInfo
     {
       public:
@@ -160,6 +182,50 @@ class GlobalActiveSetManager final : public SimSystem
         void advance_non_penetrate_positions(Float alpha);
         void prepare_ccd();
         void post_ccd();
+
+        // Extra solves of a stage with fixed rows. The snapshot keeps the
+        // active set of the stage while they replace its rows.
+        struct Snapshot
+        {
+            cuda_tool::DeviceBuffer<Vector2i> PH_idx, PHs_friction;
+            cuda_tool::DeviceBuffer<int>      PHs, PH_cnt;
+            cuda_tool::DeviceBuffer<Float> PH_lambda, PH_d0, PH_slack, PH_lambda_friction;
+            cuda_tool::DeviceBuffer<Vector3> PH_d_grad;
+
+            cuda_tool::DeviceBuffer<Vector2i> PT_idx;
+            cuda_tool::DeviceBuffer<Vector4i> PTs, PTs_friction;
+            cuda_tool::DeviceBuffer<int>      PT_cnt;
+            cuda_tool::DeviceBuffer<Float> PT_lambda, PT_d0, PT_slack, PT_lambda_friction;
+            cuda_tool::DeviceBuffer<Vector12> PT_d_grad;
+
+            cuda_tool::DeviceBuffer<Vector2i> EE_idx;
+            cuda_tool::DeviceBuffer<Vector4i> EEs, EEs_friction;
+            cuda_tool::DeviceBuffer<int>      EE_cnt;
+            cuda_tool::DeviceBuffer<Float> EE_lambda, EE_d0, EE_slack, EE_lambda_friction;
+            cuda_tool::DeviceBuffer<Vector12> EE_d_grad;
+
+            cuda_tool::DeviceBuffer<Vector3> non_penetrate_positions;
+        };
+        Snapshot snapshot;
+        bool     prescribed = false;
+        bool     prescribed_friction = false;
+        cuda_tool::DeviceBuffer<Float> PH_base, PT_base, EE_base;
+        cuda_tool::DeviceBuffer<Float> row_violations;
+        cuda_tool::DeviceVar<Float>    max_row_violation;
+
+        void  save_snapshot();
+        void  load_snapshot();
+        SizeT row_count() const;
+        void  export_rows(cuda_tool::DeviceBuffer<Row>& rows);
+        void  linearize_rows_at(cuda_tool::CBufferView<Vector3> x,
+                                cuda_tool::DeviceBuffer<Row>&   rows);
+        void  begin_prescribed(cuda_tool::CBufferView<Vector12> grads,
+                               cuda_tool::CBufferView<Float>    bases,
+                               cuda_tool::CBufferView<Float>    lambdas,
+                               bool                             friction);
+        void  refresh_prescribed_friction();
+        Float prescribed_violation();
+        void  end_prescribed();
     };
 
     cuda_tool::CBufferView<int>      PHs() const;
@@ -229,6 +295,33 @@ class GlobalActiveSetManager final : public SimSystem
     void advance_non_penetrate_positions(Float alpha);
     void prepare_ccd();
     void post_ccd();
+
+    // Extra solves of a stage (SimEngine::al_extra_solve). Keep the active
+    // set of the stage, so that end_prescribed() can restore it.
+    void save_snapshot();
+    // The rows of the active set as linearized last.
+    void export_rows(cuda_tool::DeviceBuffer<Row>& rows);
+    // The rows of the active set, linearized at the vertex positions x.
+    // Needs a saved snapshot; it keeps the active set as it was.
+    void linearize_rows_at(cuda_tool::CBufferView<Vector3> x,
+                           cuda_tool::DeviceBuffer<Row>&   rows);
+    // Fix the rows to grad . x + base >= 0, one entry per row of
+    // export_rows(), starting from the multipliers `lambdas`. A row with base
+    // InactiveRowOffset stays out of the solve. With `friction`, every row
+    // has the friction of its contact pair, and the normal multipliers bound
+    // it. The friction measures slip from the previous vertex positions.
+    void begin_prescribed(cuda_tool::CBufferView<Vector12> grads,
+                          cuda_tool::CBufferView<Float>    bases,
+                          cuda_tool::CBufferView<Float>    lambdas,
+                          bool                             friction);
+    void refresh_prescribed_friction();
+    // How far the prescribed rows are from their AL fixed point at the
+    // current positions: the largest violation, or the largest gap of a row
+    // that still has a multiplier.
+    Float prescribed_violation();
+    // Restore the active set of the stage.
+    void end_prescribed();
+    bool is_prescribed() const noexcept;
 
     void enable();
     void disable();

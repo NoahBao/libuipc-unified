@@ -181,6 +181,10 @@ class FEMLinearSubsystem final : public DiagLinearSubsystem
         void _prepare_gradient_buffers();
         // The reporters launched: all of them, or only those that launch
         // beside the contact assembly (`beside_contact`) or only the others.
+        void freeze_elastic(bool frozen);
+        // g += g0 + H0 d on the frozen reporter energies (no Hessian)
+        void _assemble_frozen_gradients(GlobalLinearSystem::DiagInfo& info);
+
         enum class ReporterSet
         {
             All,
@@ -302,6 +306,14 @@ class FEMLinearSubsystem final : public DiagLinearSubsystem
     virtual void do_receive_init_dof_info(GlobalLinearSystem::InitDofInfo& info) override;
     virtual U64 get_uid() const noexcept override;
 
+  public:
+    // Replace the energy of the FEM reporters (elastics and animated
+    // constraints) with its quadratic about the current positions, until
+    // freeze_elastic(false). The history solves of the contact rules use it,
+    // as ABDLinearSubsystem::freeze_shape() for the affine bodies.
+    void freeze_elastic(bool frozen);
+
+  private:
     friend class FEMLinearSubsystemReporter;
     void add_reporter(FEMLinearSubsystemReporter* reporter);
 

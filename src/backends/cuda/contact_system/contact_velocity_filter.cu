@@ -1,4 +1,5 @@
 #include <contact_system/contact_velocity_filter.h>
+#include <contact_system/contact_velocity_bodies.h>
 #include <affine_body/affine_body_dynamics.h>
 #include <affine_body/abd_linear_subsystem.h>
 #include <affine_body/affine_body_vertex_reporter.h>
@@ -6,11 +7,15 @@
 #include <dytopo_effect_system/global_dytopo_effect_manager.h>
 #include <finite_element/finite_element_method.h>
 #include <finite_element/finite_element_vertex_reporter.h>
+#include <finite_element/fem_linear_subsystem.h>
+#include <pipeline/al_ipc_pipeline_flag.h>
 #include <global_geometry/global_vertex_manager.h>
 #include <implicit_geometry/half_plane_vertex_reporter.h>
 #include <time_integrator/time_integrator_manager.h>
 #include <cuda_tool/cub.h>
 #include <limits>
+#include <algorithm>
+#include <cmath>
 #include <sim_engine.h>
 
 namespace uipc::backend
@@ -27,12 +32,23 @@ class backend::SimSystemCreator<cuda::ContactVelocityFilter>
             config.find<std::string>("integrator/velocity_filter/mode")->view()[0];
         // "auto": BDF1 keeps its plain velocity unless restitution needs the
         // filter, because it stores no history that a contact can disturb.
+        // With AL-IPC in unified mode the contact rules after every stage
+        // also limit the energy, so they run for every integrator.
         if(mode == "auto")
         {
             auto type = config.find<std::string>("integrator/type")->view()[0];
             auto restitution =
                 config.find<Float>("integrator/velocity_filter/restitution")->view()[0];
-            mode = type != "bdf1" || restitution > 0.0 ? "on" : "off";
+            auto constitution =
+                config.find<std::string>("contact/constitution")->view()[0];
+            auto integrator_mode = config.find<std::string>("integrator/mode")->view()[0];
+            const bool per_stage = constitution == "al-ipc" && integrator_mode != "naive";
+            // a contact model may set its own restitution
+            auto models = scene.contact_tabular().contact_models().find<Float>("restitution");
+            if(models)
+                for(auto e : models->view())
+                    restitution = std::max(restitution, e);
+            mode = per_stage || type != "bdf1" || restitution > 0.0 ? "on" : "off";
         }
         if(mode != "on")
             return nullptr;
@@ -53,64 +69,7 @@ namespace
 
     constexpr std::uint64_t InvalidKey = ~std::uint64_t{0};
 
-    // The moving bodies behind the global vertices: FEM vertices and affine
-    // bodies. Other vertices (half-planes) do not move.
-    struct Bodies
-    {
-        IndexT fem_offset = 0;
-        IndexT fem_count  = 0;
-        IndexT abd_offset = 0;
-        IndexT abd_count  = 0;
-
-        cuda_tool::CBufferView<ABDJacobi> Js;
-        cuda_tool::CBufferView<IndexT>    v2b;
-
-        // index of v in the FEM vertices, or -1
-        __device__ IndexT fem(IndexT v) const
-        {
-            const IndexT i = v - fem_offset;
-            return i >= 0 && i < fem_count ? i : -1;
-        }
-
-        // index of v in the affine-body vertices, or -1
-        __device__ IndexT abd(IndexT v) const
-        {
-            const IndexT i = v - abd_offset;
-            return i >= 0 && i < abd_count ? i : -1;
-        }
-
-        // index of the moving body in FEM vertices | affine bodies, or -1
-        __device__ IndexT body(IndexT v) const
-        {
-            if(const IndexT i = fem(v); i >= 0)
-                return i;
-            if(const IndexT i = abd(v); i >= 0)
-                return fem_count + v2b(i);
-            return -1;
-        }
-
-        __device__ Vector3 velocity(IndexT                          v,
-                                    cuda_tool::CBufferView<Vector3> fem_vs,
-                                    cuda_tool::CBufferView<Vector12> abd_vs) const
-        {
-            if(const IndexT i = fem(v); i >= 0)
-                return fem_vs(i);
-            if(const IndexT i = abd(v); i >= 0)
-                return Js(i) * abd_vs(v2b(i));
-            return Vector3::Zero();
-        }
-
-        __device__ void add_impulse(IndexT                         v,
-                                    const Vector3&                 impulse,
-                                    cuda_tool::BufferView<Vector3> fem_js,
-                                    cuda_tool::BufferView<Vector12> abd_js) const
-        {
-            if(const IndexT i = fem(v); i >= 0)
-                cuda_tool::eigen::atomic_add(fem_js(i), impulse);
-            else if(const IndexT i = abd(v); i >= 0)
-                cuda_tool::eigen::atomic_add(abd_js(v2b(i)), Vector12{Js(i).T() * impulse});
-        }
-    };
+    using contact_velocity::Bodies;
 
     // The relative velocity of the two sides of a contact.
     __device__ Vector3 relative_velocity(const Bodies&         bodies,
@@ -149,6 +108,41 @@ namespace
         const IndexT hi = b < 0 ? -1 : max(a, b);
         return (std::uint64_t(std::uint32_t(lo + 1)) << 32) | std::uint32_t(hi + 1);
     }
+
+    // The restitution of a contact: the mean over its pairs of side-A and
+    // side-B vertices (or the half plane) of their contact models, each
+    // without its own restitution taking the scene's.
+    struct RestitutionTable
+    {
+        cuda_tool::CDense2D<ContactCoeff> table;
+        cuda_tool::CBufferView<IndexT>    element_ids;
+        IndexT                            half_plane_offset;
+        Float                             fallback;
+
+        __device__ Float pick(IndexT a, IndexT b) const
+        {
+            const Float e = table(element_ids(a), element_ids(b)).restitution;
+            return e >= 0.0 ? e : fallback;
+        }
+
+        __device__ Float of(const Vector4i& vertices, int side_a, int size, IndexT plane) const
+        {
+            if(plane >= 0)
+                return pick(vertices(0), plane + half_plane_offset);
+            Float e = 0.0;
+            for(int a = 0; a < side_a; ++a)
+                for(int b = side_a; b < size; ++b)
+                    e += pick(vertices(a), vertices(b));
+            return e / (side_a * (size - side_a));
+        }
+
+        __device__ Float of(const GlobalActiveSetManager::Row& row) const
+        {
+            if(row.kind == GlobalActiveSetManager::Row::PH)
+                return row.plane >= 0 ? of(row.vertices, 1, 1, row.plane) : fallback;
+            return of(row.vertices, row.kind == GlobalActiveSetManager::Row::PT ? 1 : 2, 4, -1);
+        }
+    };
 
     // The same contact has the same vertices in the same order in every
     // assembly of a step, so a hash of them identifies it.
@@ -435,6 +429,7 @@ namespace
         cuda_tool::CDense2D<ContactCoeff>      table,
         cuda_tool::CBufferView<IndexT>         contact_element_ids,
         IndexT                                 half_plane_vertex_offset,
+        RestitutionTable                       restitutions,
         bool                                   friction_enabled,
         IndexT                                 last_stage_count,
         cuda_tool::BufferView<ContactRow>      rows,
@@ -460,6 +455,8 @@ namespace
         {
             row.state = I < last_stage_count ? RowState::Loaded : RowState::FirstStageOnly;
             row.normal = row.impulse / norm;
+            row.restitution = restitutions.of(
+                contact.vertices, contact.side_a_size, contact.row_size, contact.plane);
             for(int k = 0; k < contact.row_size; ++k)
                 row.weights(k) = contact.impulses.segment<3>(3 * k).dot(row.normal) / norm;
 
@@ -602,7 +599,6 @@ namespace
         cuda_tool::CBufferView<Vector12>       abd_vs,
         cuda_tool::CBufferView<Vector3>        fem_contact_vs,
         cuda_tool::CBufferView<Vector12>       abd_contact_vs,
-        Float                                  restitution,
         bool                                   naive,
         Float                                  rest_speed,
         cuda_tool::CBufferView<std::uint64_t>  sorted_pair_keys,
@@ -687,7 +683,7 @@ namespace
             // and do not rebound below a resting speed. No starting impulse.
             const Float approach = -normal.dot(
                 relative_velocity(bodies, contact, row, fem_start_vs, abd_start_vs));
-            row.target_velocity = approach > rest_speed ? restitution * approach : 0.0;
+            row.target_velocity = approach > rest_speed ? row.restitution * approach : 0.0;
             row.normal_impulse  = 0.0;
             row.tangent_impulse = Vector3::Zero();
             return;
@@ -769,7 +765,7 @@ namespace
             u_c = normal.dot(du);
         }
         row.target_velocity =
-            restitution
+            row.restitution
             * min(sqrt(max(0.0, u * u - u_c * u_c - 2.0 * u_c * u_n)), abs(u - u_c));
 
         // A row of the first stage only starts from zero, so its accumulated
@@ -912,6 +908,14 @@ namespace
     }
 }  // namespace
 
+auto ContactVelocityFilter::restitution_table() const
+{
+    return RestitutionTable{m_contact_manager->contact_tabular().cviewer(),
+                            m_vertex_manager->contact_element_ids(),
+                            m_half_plane_vertices ? m_half_plane_vertices->vertex_offset() : 0,
+                            m_restitution};
+}
+
 void ContactVelocityFilter::do_build()
 {
     m_vertex_manager          = require<GlobalVertexManager>();
@@ -922,6 +926,7 @@ void ContactVelocityFilter::do_build()
     m_fem_vertices            = find<FiniteElementVertexReporter>();
     m_abd                     = find<AffineBodyDynamics>();
     m_abd_linear              = find<ABDLinearSubsystem>();
+    m_fem_linear              = find<FEMLinearSubsystem>();
     m_abd_vertices            = find<AffineBodyVertexReporter>();
     m_half_plane_vertices     = find<HalfPlaneVertexReporter>();
 
@@ -930,10 +935,15 @@ void ContactVelocityFilter::do_build()
         config.find<Float>("integrator/velocity_filter/restitution")->view()[0];
     m_sweep_count = config.find<IndexT>("integrator/velocity_filter/sweeps")->view()[0];
     m_tolerance = config.find<Float>("integrator/velocity_filter/tolerance")->view()[0];
+    m_energy_tolerance =
+        config.find<Float>("integrator/velocity_filter/energy_tolerance")->view()[0];
     m_newton_velocity_tol =
         config.find<Float>("integrator/velocity_filter/newton_velocity_tol")->view()[0];
     m_friction_enabled = config.find<IndexT>("contact/friction/enable")->view()[0];
     m_naive = config.find<std::string>("integrator/mode")->view()[0] == "naive";
+    // AL-IPC can solve a stage again with fixed contacts, which the contact
+    // rules after every stage need.
+    m_per_stage = !m_naive && find<ALIPCPipelineFlag>() != nullptr;
     const auto affine_mass =
         config.find<std::string>("integrator/velocity_filter/affine_mass")->view()[0];
     m_mass_only          = affine_mass == "mass";
@@ -1190,6 +1200,7 @@ void ContactVelocityFilter::match_rows()
            m_contact_manager->contact_tabular().cviewer(),
            m_vertex_manager->contact_element_ids(),
            m_half_plane_vertices ? m_half_plane_vertices->vertex_offset() : 0,
+           restitution_table(),
            m_friction_enabled,
            last_stage_count,
            m_rows.view(),
@@ -1335,7 +1346,6 @@ void ContactVelocityFilter::filter_velocity()
            m_abd_slow_vs.cview(),
            m_fem_contact_vs.cview(),
            m_abd_slow_contact_vs.cview(),
-           m_restitution,
            m_naive,
            2.0 * m_gravity.norm() * m_time_integrator_manager->scheme().h,
            m_sorted_pair_keys.cview(0, count),
@@ -1400,14 +1410,14 @@ void ContactVelocityFilter::filter_velocity()
 
 cuda_tool::CBufferView<Vector3> ContactVelocityFilter::fem_contact_displacements() const noexcept
 {
-    if(m_naive)
+    if(m_naive || m_per_stage)
         return {};
     return m_fem_contact_xs.view();
 }
 
 cuda_tool::CBufferView<Vector12> ContactVelocityFilter::abd_contact_displacements() const noexcept
 {
-    if(m_naive)
+    if(m_naive || m_per_stage)
         return {};
     return m_abd_contact_xs.view();
 }
@@ -1426,4 +1436,945 @@ Float ContactVelocityFilter::newton_velocity_tol() const noexcept
 {
     return m_naive ? std::numeric_limits<Float>::infinity() : m_newton_velocity_tol;
 }
+
+// ---------------------------------------------------------------------------
+// The contact rules after every stage (per_stage(): integrator/mode
+// "unified" on AL-IPC). SimEngine::finish_stage_unified drives the steps;
+// these are the parts that touch the degrees of freedom and the rows.
+// ---------------------------------------------------------------------------
+namespace
+{
+    // The vertex values of a vector per FEM vertex and per affine body:
+    // positions, or velocities. Half-plane vertices keep `current` or rest.
+    __global__ void ContactVelocityFilter_vertex_values_kernel(Bodies bodies,
+                                                               cuda_tool::CBufferView<Vector3> fem_values,
+                                                               cuda_tool::CBufferView<Vector12> abd_values,
+                                                               cuda_tool::CBufferView<Vector3> current,
+                                                               bool positions,
+                                                               cuda_tool::BufferView<Vector3> out,
+                                                               int n)
+    {
+        int v = blockIdx.x * blockDim.x + threadIdx.x;
+        if(v >= n)
+            return;
+        if(bodies.fem(v) >= 0 || bodies.abd(v) >= 0)
+            out(v) = bodies.velocity(v, fem_values, abd_values);
+        else
+            out(v) = positions ? current(v) : Vector3::Zero();
+    }
+
+    // x_tilde += M^-1 g / k, so that the stage problem has no force at the
+    // current positions without contact.
+    __global__ void ContactVelocityFilter_fem_shift_tildes_kernel(
+        cuda_tool::CBufferView<IndexT>     is_fixed,
+        cuda_tool::CBufferView<Float>      masses,
+        cuda_tool::CDenseVectorView<Float> gradient,
+        IndexT                             dof_offset,
+        Float                              kinetic_scale,
+        cuda_tool::BufferView<Vector3>     x_tildes,
+        int                                n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        if(is_fixed(i) || masses(i) <= 0)
+            return;
+        const Vector3 g = gradient.segment<3>(dof_offset + 3 * i).as_eigen();
+        x_tildes(i) += g / (kinetic_scale * masses(i));
+    }
+
+    __global__ void ContactVelocityFilter_abd_shift_tildes_kernel(
+        cuda_tool::CBufferView<IndexT>      is_fixed,
+        cuda_tool::CBufferView<Matrix12x12> inv_masses,
+        cuda_tool::CDenseVectorView<Float>  gradient,
+        IndexT                              dof_offset,
+        Float                               kinetic_scale,
+        cuda_tool::BufferView<Vector12>     q_tildes,
+        int                                 n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        if(is_fixed(i))
+            return;
+        const Vector12 g = gradient.segment<12>(dof_offset + 12 * i).as_eigen();
+        q_tildes(i) += inv_masses(i) * g / kinetic_scale;
+    }
+
+    // grad . v of a row, for vertex values v
+    __device__ Float row_dot(const GlobalActiveSetManager::Row& row,
+                             cuda_tool::CBufferView<Vector3>    v)
+    {
+        Float u = 0.0;
+        for(int k = 0; k < 4; ++k)
+        {
+            const IndexT vertex = row.vertices(k);
+            if(vertex >= 0)
+                u += row.grad.segment<3>(3 * k).dot(v(vertex));
+        }
+        return u;
+    }
+
+    // The restitution target of a loaded row: the speed at which the gap
+    // closes, estimated from the start of the stage and the velocity a time
+    // earlier, at most that of the end without contact. A row that
+    // separates at the start gets -e times its speed.
+    __global__ void ContactVelocityFilter_targets_kernel(
+        cuda_tool::CBufferView<GlobalActiveSetManager::Row> rows,
+        cuda_tool::CBufferView<Vector3>                     begin_x,
+        cuda_tool::CBufferView<Vector3>                     begin_v,
+        cuda_tool::CBufferView<Vector3>                     before_v,
+        cuda_tool::CBufferView<Vector3>                     free_v,
+        RestitutionTable                                    restitutions,
+        Float                                               time,
+        cuda_tool::BufferView<Float>                        targets,
+        cuda_tool::BufferView<IndexT>                       loaded,
+        int                                                 n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        const auto& row = rows(i);
+        loaded(i)       = row.lambda > 0.0 ? 1 : 0;
+        if(row.lambda <= 0.0)
+        {
+            targets(i) = 0.0;
+            return;
+        }
+        const Float restitution = restitutions.of(row);
+        const Float u0          = row_dot(row, begin_v);
+        if(u0 > 0.0)
+        {
+            targets(i) = -restitution * u0;
+            return;
+        }
+        const Float a       = (row_dot(row, before_v) - u0) / time;
+        const Float gap     = row_dot(row, begin_x) + row.offset;
+        const Float closing = sqrt(max(u0 * u0 + 2.0 * a * max(gap, 0.0), 0.0));
+        targets(i) = restitution * min(closing, max(-row_dot(row, free_v), 0.0));
+    }
+
+    // grad . z >= target, as grad . x + base >= 0 with x = x_bar + tau z
+    __global__ void ContactVelocityFilter_solve_rows_kernel(
+        cuda_tool::CBufferView<GlobalActiveSetManager::Row> rows,
+        cuda_tool::CBufferView<Float>                       targets,
+        cuda_tool::CBufferView<IndexT>                      mask,
+        cuda_tool::CBufferView<Vector3>                     bar_x,
+        Float                                               tau,
+        bool                                                warm_start,
+        cuda_tool::BufferView<Vector12>                     grads,
+        cuda_tool::BufferView<Float>                        bases,
+        cuda_tool::BufferView<Float>                        lambdas,
+        int                                                 n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        const auto& row = rows(i);
+        grads(i)        = row.grad;
+        if(!mask(i))
+        {
+            bases(i)   = GlobalActiveSetManager::InactiveRowOffset;
+            lambdas(i) = 0.0;
+            return;
+        }
+        bases(i)   = -row_dot(row, bar_x) - tau * targets(i);
+        lambdas(i) = warm_start ? max(row.lambda, 0.0) : 0.0;
+    }
+
+    __global__ void ContactVelocityFilter_row_velocities_kernel(
+        cuda_tool::CBufferView<GlobalActiveSetManager::Row> rows,
+        cuda_tool::CBufferView<Vector3>                     v,
+        cuda_tool::BufferView<Float>                        out,
+        int                                                 n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        out(i) = row_dot(rows(i), v);
+    }
+
+    template <typename V>
+    void combine_into(cuda_tool::BufferView<V>  dst,
+                      Float                     a,
+                      cuda_tool::CBufferView<V> x,
+                      Float                     b,
+                      cuda_tool::CBufferView<V> y)
+    {
+        launch(ContactVelocityFilter_combine_kernel<V>, dst.size(), a, x, b, y, dst);
+    }
+}  // namespace
+
+bool ContactVelocityFilter::per_stage() const noexcept
+{
+    return m_per_stage;
+}
+
+cuda_tool::BufferView<Vector3> ContactVelocityFilter::fem_bars() noexcept
+{
+    if(!m_per_stage)
+        return {};
+    resize(m_bars);
+    return m_bars.fem.view();
+}
+
+cuda_tool::BufferView<Vector12> ContactVelocityFilter::abd_bars() noexcept
+{
+    if(!m_per_stage)
+        return {};
+    resize(m_bars);
+    return m_bars.abd.view();
+}
+
+cuda_tool::CBufferView<Vector3> ContactVelocityFilter::fem_stage_velocities() const noexcept
+{
+    return m_stage_vs.fem.view();
+}
+
+cuda_tool::CBufferView<Vector12> ContactVelocityFilter::abd_stage_velocities() const noexcept
+{
+    return m_stage_vs.abd.view();
+}
+
+cuda_tool::CBufferView<Vector3> ContactVelocityFilter::fem_older_positions() const noexcept
+{
+    return m_older_xs.fem.view();
+}
+
+cuda_tool::CBufferView<Vector3> ContactVelocityFilter::fem_older_velocities() const noexcept
+{
+    return m_older_vs.fem.view();
+}
+
+cuda_tool::CBufferView<Vector3> ContactVelocityFilter::fem_accelerations() const noexcept
+{
+    return m_accelerations.fem.view();
+}
+
+cuda_tool::CBufferView<Vector12> ContactVelocityFilter::abd_older_positions() const noexcept
+{
+    return m_older_xs.abd.view();
+}
+
+cuda_tool::CBufferView<Vector12> ContactVelocityFilter::abd_older_velocities() const noexcept
+{
+    return m_older_vs.abd.view();
+}
+
+cuda_tool::CBufferView<Vector12> ContactVelocityFilter::abd_accelerations() const noexcept
+{
+    return m_accelerations.abd.view();
+}
+
+SizeT ContactVelocityFilter::fem_count() const noexcept
+{
+    return m_fem ? m_fem->m_impl.xs.size() : 0;
+}
+
+SizeT ContactVelocityFilter::abd_count() const noexcept
+{
+    return m_abd ? m_abd->m_impl.body_id_to_q.size() : 0;
+}
+
+void ContactVelocityFilter::resize(DofVectors& v) const
+{
+    // Keeps the values when the size stays.
+    if(v.fem.size() != fem_count())
+        v.fem.resize(fem_count());
+    if(v.abd.size() != abd_count())
+        v.abd.resize(abd_count());
+}
+
+void ContactVelocityFilter::read_velocity(DofVectors& out) const
+{
+    const Float tau = m_time_integrator_manager->scheme().tau();
+    resize(out);
+    if(m_fem)
+        combine_into<Vector3>(out.fem.view(),
+                              1.0 / tau,
+                              m_fem->m_impl.xs.cview(),
+                              -1.0 / tau,
+                              m_bars.fem.cview());
+    if(m_abd)
+        combine_into<Vector12>(out.abd.view(),
+                               1.0 / tau,
+                               m_abd->m_impl.body_id_to_q.cview(),
+                               -1.0 / tau,
+                               m_bars.abd.cview());
+}
+
+void ContactVelocityFilter::write_positions(const DofVectors& y)
+{
+    const Float tau = m_time_integrator_manager->scheme().tau();
+    if(m_fem)
+        combine_into<Vector3>(
+            m_fem->m_impl.xs.view(), 1.0, m_bars.fem.cview(), tau, y.fem.cview());
+    if(m_abd)
+        combine_into<Vector12>(m_abd->m_impl.body_id_to_q.view(),
+                               1.0,
+                               m_bars.abd.cview(),
+                               tau,
+                               y.abd.cview());
+    const SizeT n = m_vertex_manager->positions().size();
+    loose_resize(m_vertex_positions, n);
+    launch(ContactVelocityFilter_vertex_values_kernel,
+           n,
+           make_bodies(m_fem_vertices, m_abd, m_abd_vertices),
+           m_fem ? m_fem->m_impl.xs.cview() : cuda_tool::CBufferView<Vector3>{},
+           m_abd ? m_abd->m_impl.body_id_to_q.cview() : cuda_tool::CBufferView<Vector12>{},
+           m_vertex_manager->positions(),
+           true,
+           m_vertex_positions.view());
+}
+
+cuda_tool::CBufferView<Vector3> ContactVelocityFilter::vertex_positions() const noexcept
+{
+    return m_vertex_positions.view();
+}
+
+void ContactVelocityFilter::to_vertices(const DofVectors& y,
+                                        bool              positions,
+                                        cuda_tool::DeviceBuffer<Vector3>& out) const
+{
+    const SizeT n = m_vertex_manager->positions().size();
+    loose_resize(out, n);
+    launch(ContactVelocityFilter_vertex_values_kernel,
+           n,
+           make_bodies(m_fem_vertices, m_abd, m_abd_vertices),
+           y.fem.cview(),
+           y.abd.cview(),
+           m_vertex_manager->positions(),
+           positions,
+           out.view());
+}
+
+void ContactVelocityFilter::combine(DofVectors& out, Float a, const DofVectors& A, Float b, const DofVectors& B)
+{
+    UIPC_ASSERT(A.fem.size() == B.fem.size() && A.abd.size() == B.abd.size(),
+                "Combining vectors of different sizes.");
+    if(out.fem.size() != A.fem.size())
+        out.fem.resize(A.fem.size());
+    if(out.abd.size() != A.abd.size())
+        out.abd.resize(A.abd.size());
+    combine_into<Vector3>(out.fem.view(), a, A.fem.cview(), b, B.fem.cview());
+    combine_into<Vector12>(out.abd.view(), a, A.abd.cview(), b, B.abd.cview());
+}
+
+void ContactVelocityFilter::read_start(DofVectors& x0, DofVectors& v0) const
+{
+    resize(x0);
+    resize(v0);
+    if(m_fem)
+    {
+        copy(x0.fem, m_fem->m_impl.x_prevs.cview());
+        copy(v0.fem, m_fem->m_impl.vs.cview());
+    }
+    if(m_abd)
+    {
+        copy(x0.abd, m_abd->m_impl.body_id_to_q_prev.cview());
+        copy(v0.abd, m_abd->m_impl.body_id_to_q_v.cview());
+    }
+}
+
+void ContactVelocityFilter::read_gravity(DofVectors& a_ext) const
+{
+    resize(a_ext);
+    if(m_fem)
+    {
+        auto& fem = m_fem->m_impl;
+        if(fem.vertex_external_force_accs.size() == fem.gravities.size())
+            combine_into<Vector3>(a_ext.fem.view(),
+                                  1.0,
+                                  fem.gravities.cview(),
+                                  1.0,
+                                  fem.vertex_external_force_accs.cview());
+        else
+            copy(a_ext.fem, fem.gravities.cview());
+    }
+    if(m_abd)
+    {
+        auto& abd = m_abd->m_impl;
+        if(abd.body_id_to_external_force_acc.size() == abd.body_id_to_abd_gravity.size())
+            combine_into<Vector12>(a_ext.abd.view(),
+                                   1.0,
+                                   abd.body_id_to_abd_gravity.cview(),
+                                   1.0,
+                                   abd.body_id_to_external_force_acc.cview());
+        else
+            copy(a_ext.abd, abd.body_id_to_abd_gravity.cview());
+    }
+}
+
+void ContactVelocityFilter::save_tildes()
+{
+    resize(m_tildes);
+    if(m_fem)
+        copy(m_tildes.fem, m_fem->m_impl.x_tildes.cview());
+    if(m_abd)
+        copy(m_tildes.abd, m_abd->m_impl.body_id_to_q_tilde.cview());
+}
+
+void ContactVelocityFilter::restore_tildes()
+{
+    if(m_fem && m_tildes.fem.size() > 0)
+        cuda_tool::BufferLaunch().copy<Vector3>(m_fem->m_impl.x_tildes.view(),
+                                                m_tildes.fem.cview());
+    if(m_abd && m_tildes.abd.size() > 0)
+        cuda_tool::BufferLaunch().copy<Vector12>(m_abd->m_impl.body_id_to_q_tilde.view(),
+                                                 m_tildes.abd.cview());
+}
+
+void ContactVelocityFilter::shift_tildes(cuda_tool::CDenseVectorView<Float> gradient,
+                                         IndexT fem_dof_offset,
+                                         IndexT abd_dof_offset)
+{
+    const Float k = m_time_integrator_manager->scheme().kinetic_scale();
+    if(m_fem)
+    {
+        auto& fem = m_fem->m_impl;
+        launch(ContactVelocityFilter_fem_shift_tildes_kernel,
+               fem.xs.size(),
+               fem.is_fixed.cview(),
+               fem.masses.cview(),
+               gradient,
+               fem_dof_offset,
+               k,
+               fem.x_tildes.view());
+    }
+    if(m_abd)
+    {
+        auto& abd = m_abd->m_impl;
+        launch(ContactVelocityFilter_abd_shift_tildes_kernel,
+               abd.body_id_to_q.size(),
+               abd.body_id_to_is_fixed.cview(),
+               abd.body_id_to_abd_mass_inv.cview(),
+               gradient,
+               abd_dof_offset,
+               k,
+               abd.body_id_to_q_tilde.view());
+    }
+}
+
+void ContactVelocityFilter::compute_targets(cuda_tool::CBufferView<Vector3> begin_x,
+                                            cuda_tool::CBufferView<Vector3> begin_v,
+                                            cuda_tool::CBufferView<Vector3> before_v,
+                                            cuda_tool::CBufferView<Vector3> free_v,
+                                            Float                           time)
+{
+    const SizeT n = m_al_rows.size();
+    loose_resize(m_row_targets, n);
+    loose_resize(m_row_loaded, n);
+    launch(ContactVelocityFilter_targets_kernel,
+           n,
+           m_al_rows.cview(),
+           begin_x,
+           begin_v,
+           before_v,
+           free_v,
+           restitution_table(),
+           time,
+           m_row_targets.view(),
+           m_row_loaded.view());
+}
+
+void ContactVelocityFilter::build_solve_rows(const cuda_tool::DeviceBuffer<ALRow>& rows,
+                                             cuda_tool::CBufferView<Float> targets,
+                                             cuda_tool::CBufferView<IndexT> mask,
+                                             bool warm_start)
+{
+    const SizeT n   = rows.size();
+    const Float tau = m_time_integrator_manager->scheme().tau();
+    loose_resize(m_row_grads, n);
+    loose_resize(m_row_bases, n);
+    loose_resize(m_row_lambdas, n);
+    launch(ContactVelocityFilter_solve_rows_kernel,
+           n,
+           rows.cview(),
+           targets,
+           mask,
+           m_bar_x.cview(),
+           tau,
+           warm_start,
+           m_row_grads.view(),
+           m_row_bases.view(),
+           m_row_lambdas.view());
+}
+
+void ContactVelocityFilter::row_velocities(const cuda_tool::DeviceBuffer<ALRow>& rows,
+                                           cuda_tool::CBufferView<Vector3> v,
+                                           cuda_tool::DeviceBuffer<Float>& out) const
+{
+    loose_resize(out, rows.size());
+    launch(ContactVelocityFilter_row_velocities_kernel, rows.size(), rows.cview(), v, out.view());
+}
+// ---------------------------------------------------------------------------
+// Histories and the limit on the energy, after every stage (per_stage)
+// ---------------------------------------------------------------------------
+namespace
+{
+    __global__ void ContactVelocityFilter_loaded_kernel(
+        cuda_tool::CBufferView<GlobalActiveSetManager::Row> rows,
+        cuda_tool::BufferView<IndexT>                       loaded,
+        int                                                 n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        loaded(i) = rows(i).lambda > 0.0 ? 1 : 0;
+    }
+
+    // The targets with which the older state obeys the contacts of the newer
+    // one. A contact that may rebound keeps its normal velocity u; `share`
+    // of what the motion without contact moves towards it is added, at most u.
+    __device__ Float older_target(Float u_new, Float u_fall, Float restitution, Float share)
+    {
+        const Float u = restitution > 0.0 ? max(u_new, 0.0) : 0.0;
+        return u + min(u, max(-share * u_fall, 0.0));
+    }
+
+    __global__ void ContactVelocityFilter_older_targets_kernel(
+        cuda_tool::CBufferView<GlobalActiveSetManager::Row> rows,
+        cuda_tool::CBufferView<GlobalActiveSetManager::Row> start_rows,
+        cuda_tool::CBufferView<GlobalActiveSetManager::Row> filter_rows,
+        cuda_tool::CBufferView<IndexT>                      loaded,
+        cuda_tool::CBufferView<Vector3>                     v_new,
+        cuda_tool::CBufferView<Vector3>                     fall,
+        cuda_tool::CBufferView<Vector3>                     x,
+        RestitutionTable                                    restitutions,
+        Float                                               duration,
+        cuda_tool::BufferView<Float>                        velocity_targets,
+        cuda_tool::BufferView<IndexT>                       touching,
+        cuda_tool::BufferView<Float>                        position_targets,
+        int                                                 n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        const auto& row         = rows(i);
+        const Float restitution = restitutions.of(row);
+        const Float u_new       = row_dot(row, v_new);
+        const Float u_fall = row_dot(row, fall);
+        touching(i) = loaded(i) && filter_rows(i).lambda > 0.0 ? 1 : 0;
+        velocity_targets(i) = older_target(u_new, u_fall, restitution, 1.0);
+        position_targets(i) = (row_dot(start_rows(i), x) - row_dot(row, x)) / duration
+                              + older_target(u_new, u_fall, restitution, 0.5);
+    }
+
+    // J z >= J_start v - max(J v, 0)
+    __global__ void ContactVelocityFilter_acceleration_targets_kernel(
+        cuda_tool::CBufferView<GlobalActiveSetManager::Row> rows,
+        cuda_tool::CBufferView<GlobalActiveSetManager::Row> start_rows,
+        cuda_tool::CBufferView<Vector3>                     v,
+        cuda_tool::BufferView<Float>                        targets,
+        int                                                 n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        targets(i) = row_dot(start_rows(i), v) - max(row_dot(rows(i), v), 0.0);
+    }
+
+    // The moving bodies of a loaded row: FEM vertices, then affine bodies
+    // after them. A fixed body does no work, so it links nothing.
+    __global__ void ContactVelocityFilter_row_bodies_kernel(
+        Bodies                                              bodies,
+        cuda_tool::CBufferView<GlobalActiveSetManager::Row> rows,
+        cuda_tool::CBufferView<IndexT>                      abd_fixed,
+        cuda_tool::BufferView<Vector4i>                     out,
+        int                                                 n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        const auto& row = rows(i);
+        Vector4i    b   = Vector4i::Constant(-1);
+        if(row.lambda > 0.0)
+            for(int k = 0; k < 4; ++k)
+            {
+                const IndexT v = row.vertices(k);
+                if(v < 0)
+                    continue;
+                if(const IndexT a = bodies.abd(v); a >= 0)
+                {
+                    const IndexT body = bodies.v2b(a);
+                    if(!abd_fixed(body))
+                        b(k) = bodies.fem_count + body;
+                }
+                else if(const IndexT f = bodies.fem(v); f >= 0)
+                {
+                    b(k) = f;
+                }
+            }
+        out(i) = b;
+    }
+
+    __global__ void ContactVelocityFilter_abd_energies_kernel(
+        cuda_tool::CBufferView<ABDJacobiDyadicMass> masses,
+        cuda_tool::CBufferView<Vector12>            qs,
+        cuda_tool::CBufferView<Vector12>            q_vs,
+        cuda_tool::CBufferView<Vector12>            a_ext,
+        cuda_tool::BufferView<Float>                kinetic,
+        cuda_tool::BufferView<Float>                potential,
+        int                                         n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        const auto& M = masses(i);
+        kinetic(i)    = 0.5 * q_vs(i).dot(M * q_vs(i));
+        // Gravity only: the shape energy of a stiff affine body swings by far
+        // more than its kinetic energy with the small deformations the solves
+        // leave, so counting it would stop bodies over solver error.
+        potential(i) = -(M * a_ext(i)).dot(qs(i));
+    }
+
+    __global__ void ContactVelocityFilter_scale_abd_kernel(cuda_tool::CBufferView<Float> factors,
+                                                           cuda_tool::BufferView<Vector12> q_vs,
+                                                           int n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        q_vs(i) *= factors(i);
+    }
+
+    struct UnionFind
+    {
+        std::vector<IndexT> parent;
+        explicit UnionFind(SizeT n)
+            : parent(n)
+        {
+            for(SizeT i = 0; i < n; ++i)
+                parent[i] = static_cast<IndexT>(i);
+        }
+        IndexT find(IndexT i)
+        {
+            while(parent[i] != i)
+            {
+                parent[i] = parent[parent[i]];
+                i         = parent[i];
+            }
+            return i;
+        }
+        void join(IndexT a, IndexT b)
+        {
+            a = find(a);
+            b = find(b);
+            if(a != b)
+                parent[b] = a;
+        }
+    };
+}  // namespace
+
+IndexT ContactVelocityFilter::count_loaded(const cuda_tool::DeviceBuffer<ALRow>& rows)
+{
+    loose_resize(m_row_loaded, rows.size());
+    launch(ContactVelocityFilter_loaded_kernel, rows.size(), rows.cview(), m_row_loaded.view());
+    return count_mask(m_row_loaded.cview());
+}
+
+IndexT ContactVelocityFilter::count_mask(cuda_tool::CBufferView<IndexT> mask)
+{
+    if(mask.size() == 0)
+        return 0;
+    cuda_tool::DeviceReduce().Sum(mask.data(), m_loaded_count.data(), mask.size());
+    return m_loaded_count;
+}
+
+void ContactVelocityFilter::older_targets(Float duration)
+{
+    const SizeT n = m_al_rows.size();
+    loose_resize(m_row_a, n);
+    loose_resize(m_row_b, n);
+    loose_resize(m_row_mask, n);
+    // v_new, the change without contact, and the positions of the stage
+    to_vertices(m_stage_vs, false, m_vertex_a);
+    combine(m_work_c, 1.0, m_free_vs, -1.0, m_start_vs);
+    to_vertices(m_work_c, false, m_vertex_b);
+    launch(ContactVelocityFilter_older_targets_kernel,
+           n,
+           m_al_rows.cview(),
+           m_start_rows.cview(),
+           m_filter_rows.cview(),
+           m_row_loaded.cview(),
+           m_vertex_a.cview(),
+           m_vertex_b.cview(),
+           m_vertex_manager->positions(),
+           restitution_table(),
+           duration,
+           m_row_a.view(),
+           m_row_mask.view(),
+           m_row_b.view());
+}
+
+void ContactVelocityFilter::acceleration_targets()
+{
+    const SizeT n = m_al_rows.size();
+    loose_resize(m_row_a, n);
+    to_vertices(m_stage_vs, false, m_vertex_a);
+    launch(ContactVelocityFilter_acceleration_targets_kernel,
+           n,
+           m_al_rows.cview(),
+           m_start_rows.cview(),
+           m_vertex_a.cview(),
+           m_row_a.view());
+}
+
+void ContactVelocityFilter::row_bodies(const cuda_tool::DeviceBuffer<ALRow>& rows,
+                                       std::vector<Vector4i>&                out)
+{
+    out.clear();
+    if(rows.size() == 0)
+        return;
+    loose_resize(m_row_bodies, rows.size());
+    const auto bodies = make_bodies(m_fem_vertices, m_abd, m_abd_vertices);
+    launch(ContactVelocityFilter_row_bodies_kernel,
+           rows.size(),
+           bodies,
+           rows.cview(),
+           m_abd ? m_abd->m_impl.body_id_to_is_fixed.cview() : cuda_tool::CBufferView<IndexT>{},
+           m_row_bodies.view());
+    m_row_bodies.copy_to(out);
+}
+
+bool ContactVelocityFilter::do_dump(DumpInfo& info)
+{
+    if(!m_per_stage)
+        return true;
+    auto path  = info.dump_path(UIPC_RELATIVE_SOURCE_FILE);
+    auto frame = info.frame();
+
+    const SizeT bodies = m_past_energies.empty() ? 0 : m_past_energies.front().size();
+    std::vector<Float> header{m_has_prev_start ? 1.0 : 0.0,
+                              static_cast<Float>(m_past_energies.size()),
+                              static_cast<Float>(bodies)};
+    std::vector<Float> energies;
+    energies.reserve(m_past_energies.size() * bodies);
+    for(const auto& window : m_past_energies)
+        energies.insert(energies.end(), window.begin(), window.end());
+
+    auto file = [&](std::string_view name)
+    { return fmt::format("{}{}.{}", path, name, frame); };
+    return m_dump_header.dump(file("filter_header"), span<const Float>{header})
+           && m_dump_prev_fem.dump(file("filter_prev_fem"), m_prev_start_vs.fem)
+           && m_dump_prev_abd.dump(file("filter_prev_abd"), m_prev_start_vs.abd)
+           && m_dump_energies.dump(file("filter_energies"), span<const Float>{energies})
+           && m_dump_links.dump(file("filter_links"), span<const Vector4i>{m_past_links});
+}
+
+bool ContactVelocityFilter::do_try_recover(RecoverInfo& info)
+{
+    if(!m_per_stage)
+        return true;
+    auto path  = info.dump_path(UIPC_RELATIVE_SOURCE_FILE);
+    auto frame = info.frame();
+    auto file  = [&](std::string_view name)
+    { return fmt::format("{}{}.{}", path, name, frame); };
+    if(!(m_dump_header.load_records<Float>(file("filter_header"))
+         && m_dump_prev_fem.load_records<Vector3>(file("filter_prev_fem"))
+         && m_dump_prev_abd.load_records<Vector12>(file("filter_prev_abd"))
+         && m_dump_energies.load_records<Float>(file("filter_energies"))
+         && m_dump_links.load_records<Vector4i>(file("filter_links"))))
+        return false;
+    auto header = m_dump_header.view<Float>();
+    if(header.size() != 3)
+        return false;
+    const auto windows = static_cast<SizeT>(header[1]);
+    const auto bodies  = static_cast<SizeT>(header[2]);
+    return m_dump_energies.view<Float>().size() == windows * bodies;
+}
+
+void ContactVelocityFilter::do_apply_recover(RecoverInfo& info)
+{
+    if(!m_per_stage)
+        return;
+    auto header        = m_dump_header.view<Float>();
+    m_has_prev_start   = header[0] != 0.0;
+    const auto windows = static_cast<SizeT>(header[1]);
+    const auto bodies  = static_cast<SizeT>(header[2]);
+    m_dump_prev_fem.apply_to(m_prev_start_vs.fem);
+    m_dump_prev_abd.apply_to(m_prev_start_vs.abd);
+
+    auto energies = m_dump_energies.view<Float>();
+    m_past_energies.assign(windows, std::vector<Float>(bodies));
+    for(SizeT w = 0; w < windows; ++w)
+        std::copy_n(energies.data() + w * bodies, bodies, m_past_energies[w].begin());
+    auto links = m_dump_links.view<Vector4i>();
+    m_past_links.assign(links.begin(), links.end());
+    m_next_energies.clear();
+    m_step_links.clear();
+    m_energy_factor = 1.0;
+}
+
+void ContactVelocityFilter::do_clear_recover(RecoverInfo& info)
+{
+    m_dump_header.clean_up();
+    m_dump_prev_fem.clean_up();
+    m_dump_prev_abd.clean_up();
+    m_dump_energies.clean_up();
+    m_dump_links.clean_up();
+}
+
+void ContactVelocityFilter::body_energies(const DofVectors& vs, std::vector<Float>& energies)
+{
+    const SizeT n = abd_count();
+    energies.assign(n, 0.0);
+    if(n == 0)
+        return;
+    auto& abd = m_abd->m_impl;
+    DofVectors a_ext;
+    read_gravity(a_ext);
+    loose_resize(m_body_kinetic, n);
+    loose_resize(m_body_potential, n);
+    launch(ContactVelocityFilter_abd_energies_kernel,
+           n,
+           abd.body_id_to_abd_mass.cview(),
+           abd.body_id_to_q.cview(),
+           vs.abd.cview(),
+           a_ext.abd.cview(),
+           m_body_kinetic.view(),
+           m_body_potential.view());
+    std::vector<Float> kinetic, potential;
+    m_body_kinetic.copy_to(kinetic);
+    m_body_potential.copy_to(potential);
+    for(SizeT i = 0; i < n; ++i)
+        energies[i] = kinetic[i] + potential[i];
+}
+
+void ContactVelocityFilter::limit_energy(bool first_stage, bool last_stage)
+{
+    // Only affine bodies are limited: the elastic energy of a FEM body is not
+    // split per body here, so a group with FEM vertices keeps its velocity.
+    constexpr SizeT window    = 3;
+    constexpr Float round_off = 1e-12;
+    const Float     tolerance = std::max(round_off, m_energy_tolerance);
+    const SizeT     n_abd     = abd_count();
+    const SizeT     n_fem     = fem_count();
+    if(first_stage)
+    {
+        m_step_links.clear();
+        m_energy_factor = 1.0;
+    }
+    if(n_abd == 0)
+        return;
+    auto& abd = m_abd->m_impl;
+
+    if(m_past_energies.empty() || m_past_energies.back().size() != n_abd)
+    {
+        // The first step, or the scene changed: start from E(x0, v0).
+        m_past_energies.clear();
+        m_past_links.clear();
+        copy(m_saved_qs, abd.body_id_to_q.cview());
+        cuda_tool::BufferLaunch().copy<Vector12>(abd.body_id_to_q.view(),
+                                                 abd.body_id_to_q_prev.cview());
+        std::vector<Float> start;
+        body_energies(m_start_vs, start);
+        cuda_tool::BufferLaunch().copy<Vector12>(abd.body_id_to_q.view(), m_saved_qs.cview());
+        m_past_energies.push_back(std::move(start));
+    }
+
+    std::vector<Vector4i> stage_links;
+    row_bodies(m_al_rows, stage_links);
+    m_step_links.insert(m_step_links.end(), stage_links.begin(), stage_links.end());
+
+    // kinetic and potential energies of the stage, per affine body
+    std::vector<Float> energies;
+    body_energies(m_stage_vs, energies);
+    std::vector<Float> kinetic;
+    m_body_kinetic.copy_to(kinetic);
+
+    const SizeT n = n_fem + n_abd;
+    UnionFind   groups(n);
+    std::vector<char> touched(n, 0);
+    auto link = [&](const std::vector<Vector4i>& links)
+    {
+        for(const auto& b : links)
+        {
+            IndexT first = -1;
+            for(int k = 0; k < 4; ++k)
+            {
+                if(b(k) < 0 || b(k) >= static_cast<IndexT>(n))
+                    continue;
+                touched[b(k)] = 1;
+                if(first < 0)
+                    first = b(k);
+                else
+                    groups.join(first, b(k));
+            }
+        }
+    };
+    link(m_step_links);
+    link(m_past_links);
+
+    // A group is limited if it holds affine bodies that move freely only:
+    // FEM vertices and kinematic bodies can bring energy in.
+    std::vector<char>  free_group(n, 1), group_touched(n, 0);
+    std::vector<Float> T(n, 0.0), E(n, 0.0);
+    std::vector<std::vector<Float>> most(m_past_energies.size(), std::vector<Float>(n, 0.0));
+    for(SizeT i = 0; i < n; ++i)
+    {
+        const IndexT g = groups.find(static_cast<IndexT>(i));
+        if(touched[i])
+            group_touched[g] = 1;
+        if(i < n_fem)
+        {
+            free_group[g] = 0;
+            continue;
+        }
+        const SizeT body = i - n_fem;
+        if(!abd.h_body_id_to_is_dynamic[body] || abd.h_body_id_to_external_kinetic[body])
+            free_group[g] = 0;
+        T[g] += kinetic[body];
+        E[g] += energies[body];
+        for(SizeT p = 0; p < m_past_energies.size(); ++p)
+            most[p][g] += m_past_energies[p][body];
+    }
+
+    std::vector<Float> factors(n_abd, 1.0);
+    bool               scaled = false;
+    for(SizeT i = n_fem; i < n; ++i)
+    {
+        const IndexT g = groups.find(static_cast<IndexT>(i));
+        if(!group_touched[g] || !free_group[g] || T[g] <= 0.0)
+            continue;
+        Float limit = -std::numeric_limits<Float>::infinity();
+        for(const auto& past : most)
+            limit = std::max(limit, past[g]);
+        const Float V = E[g] - T[g];
+        if(E[g] - limit > tolerance * (T[g] + std::abs(V) + std::abs(limit)))
+        {
+            factors[i - n_fem] = std::sqrt(std::max(limit - V, 0.0) / T[g]);
+            scaled             = true;
+        }
+    }
+
+    // E after the limit, for the next step
+    std::vector<Float> after(n_abd);
+    for(SizeT b = 0; b < n_abd; ++b)
+        after[b] = energies[b] - kinetic[b] * (1.0 - factors[b] * factors[b]);
+    m_next_energies = m_past_energies;
+    m_next_energies.push_back(std::move(after));
+    while(m_next_energies.size() > window)
+        m_next_energies.erase(m_next_energies.begin());
+
+    if(scaled)
+    {
+        m_energy_factor = std::min(m_energy_factor,
+                                   *std::min_element(factors.begin(), factors.end()));
+        m_body_factors.copy_from(factors.data(), factors.size());
+        launch(ContactVelocityFilter_scale_abd_kernel,
+               n_abd,
+               m_body_factors.cview(),
+               m_stage_vs.abd.view());
+    }
+
+    if(last_stage)
+    {
+        m_past_energies = std::move(m_next_energies);
+        m_past_links    = std::move(stage_links);
+        if(m_energy_factor < 1.0)
+            logger::info("Contact energy limit: smallest velocity factor {}", m_energy_factor);
+    }
+}
+
 }  // namespace uipc::backend::cuda

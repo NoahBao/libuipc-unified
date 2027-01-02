@@ -1132,6 +1132,18 @@ void GlobalActiveSetManager::Impl::update_active_set()
 void GlobalActiveSetManager::Impl::linearize_constraints()
 {
     using namespace cuda_tool;
+    // An extra solve keeps its rows: only the offsets are reset before the
+    // slack update.
+    if(prescribed)
+    {
+        if(PH_base.size() > 0)
+            BufferLaunch().copy<Float>(PH_d0.view(), std::as_const(PH_base));
+        if(PT_base.size() > 0)
+            BufferLaunch().copy<Float>(PT_d0.view(), std::as_const(PT_base));
+        if(EE_base.size() > 0)
+            BufferLaunch().copy<Float>(EE_d0.view(), std::as_const(EE_base));
+        return;
+    }
     auto thicknesses = global_vertex_manager->thicknesses();
     auto d_hats      = global_vertex_manager->d_hats();
     auto x           = non_penetrate_positions;

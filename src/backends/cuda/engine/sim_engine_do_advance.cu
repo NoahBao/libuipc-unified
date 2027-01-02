@@ -19,6 +19,12 @@ void SimEngine::record_adjoint_state()
 
 void SimEngine::finish_stage()
 {
+    if(m_contact_velocity_filter && m_contact_velocity_filter->per_stage())
+    {
+        finish_stage_unified();
+        return;
+    }
+
     auto& integrators = *m_time_integrator_manager;
 
     if(m_contact_velocity_filter)

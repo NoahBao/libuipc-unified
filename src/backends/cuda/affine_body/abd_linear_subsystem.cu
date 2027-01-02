@@ -295,6 +295,26 @@ namespace
         return block_i * 3 - block_i * (block_i - 1) / 2 + block_j;
     }
 
+    // The quadratic shape energy about frozen_q: g = g0 + H0 (q - q0), H = H0.
+    __global__ void abd_linear_subsystem_frozen_shape_kernel(
+        cuda_tool::CBufferView<Vector12>    qs,
+        cuda_tool::CBufferView<Vector12>    frozen_qs,
+        cuda_tool::CBufferView<Vector12>    frozen_gradients,
+        cuda_tool::CBufferView<Matrix12x12> frozen_hessians,
+        cuda_tool::BufferView<Vector12>     gradients,
+        cuda_tool::BufferView<Matrix12x12>  hessians,
+        bool                                gradient_only,
+        int                                 n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        const Matrix12x12& H = frozen_hessians(i);
+        gradients(i)         = frozen_gradients(i) + H * (qs(i) - frozen_qs(i));
+        if(!gradient_only)
+            hessians(i) = H;
+    }
+
     __global__ void abd_linear_subsystem_assemble_kinetic_shape_k1_kernel(
         cuda_tool::CBufferView<IndexT>    is_fixed,
         cuda_tool::CBufferView<IndexT>    is_external_kinetic,
@@ -1463,6 +1483,25 @@ void ABDLinearSubsystem::Impl::_compute_kinetic_shape(bool gradient_only, cudaSt
     abd().kinetic->compute_gradient_hessian(this_info);
 
     // Collect Shape
+    if(abd().shape_frozen)
+    {
+        auto k = abd_linear_subsystem_frozen_shape_kernel;
+        int  n = (int)abd().body_count();
+        if(n > 0)
+        {
+            k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, stream>>>(
+                abd().body_id_to_q.cview(),
+                abd().frozen_q.cview(),
+                abd().frozen_shape_gradient.cview(),
+                abd().frozen_shape_hessian.cview(),
+                body_id_to_shape_gradient.view(),
+                body_id_to_shape_hessian.view(),
+                gradient_only,
+                n);
+            CUDA_TOOL_CHECK(cudaGetLastError());
+        }
+        return;
+    }
     for(auto&& [i, cst] : enumerate(abd().constitutions.view()))
     {
         ABDLinearSubsystem::ComputeGradientHessianInfo this_info{
@@ -1474,6 +1513,46 @@ void ABDLinearSubsystem::Impl::_compute_kinetic_shape(bool gradient_only, cudaSt
 
         cst->compute_gradient_hessian(this_info);
     }
+}
+
+void ABDLinearSubsystem::Impl::freeze_shape(bool frozen)
+{
+    auto& A = abd();
+    if(!frozen)
+    {
+        A.shape_frozen = false;
+        return;
+    }
+    UIPC_ASSERT(!A.shape_frozen, "The shape energy is frozen already");
+    const SizeT n = A.body_count();
+    A.frozen_q.resize(n);
+    A.frozen_shape_gradient.resize(n);
+    A.frozen_shape_hessian.resize(n);
+    if(n == 0)
+    {
+        A.shape_frozen = true;
+        return;
+    }
+    A.frozen_shape_gradient.fill(Vector12::Zero());
+    A.frozen_shape_hessian.fill(Matrix12x12::Zero());
+    cuda_tool::BufferLaunch().copy<Vector12>(A.frozen_q.view(), A.body_id_to_q.cview());
+    const Float dt = dt_attr->view()[0];
+    for(auto&& [i, cst] : enumerate(A.constitutions.view()))
+    {
+        ABDLinearSubsystem::ComputeGradientHessianInfo this_info{
+            false,
+            A.subview(A.frozen_shape_gradient, cst->m_index),
+            A.subview(A.frozen_shape_hessian, cst->m_index),
+            dt,
+            nullptr};
+        cst->compute_gradient_hessian(this_info);
+    }
+    A.shape_frozen = true;
+}
+
+void ABDLinearSubsystem::freeze_shape(bool frozen)
+{
+    m_impl.freeze_shape(frozen);
 }
 
 void ABDLinearSubsystem::Impl::_assemble_kinetic_shape(IndexT& hess_offset,

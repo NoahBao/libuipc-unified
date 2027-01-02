@@ -20,6 +20,9 @@ namespace
         cuda_tool::BufferView<Vector12>  q_tildes,
         cuda_tool::CBufferView<Vector12> gravity,
         cuda_tool::CBufferView<Vector12> external_force_accs,
+        bool                             per_stage,
+        cuda_tool::CBufferView<Vector12> stage_vs,
+        cuda_tool::BufferView<Vector12>  q_bars,
         int                              n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -49,11 +52,26 @@ namespace
             // The second stage starts after the first stage's contact jump.
             if(scheme.stage > 0 && contact_xs.size())
                 q_v_n += contact_xs(i) / scheme.tau();
-            scheme.known_state<Vector12>(
-                q_n, q_v_n, q_hs(i), q_v_hs(i), gravity(i) + external_force_accs(i), q_bar, q_v_bar);
+            const Vector12 a_ext = gravity(i) + external_force_accs(i);
+            if(per_stage && scheme.type == IntegratorType::SDIRK2 && scheme.stage == 1)
+            {
+                // Extrapolate from the corrected start of the step, held in
+                // the history, through the end of the first stage.
+                const Float omega = 1.0 / StageScheme::Xi - 1.0;
+                q_bar             = (1.0 - omega) * q_hs(i) + omega * qs(i);
+                q_v_bar = (1.0 - omega) * q_v_hs(i) + omega * stage_vs(i)
+                          + scheme.tau() * a_ext;
+            }
+            else
+            {
+                scheme.known_state<Vector12>(
+                    q_n, q_v_n, q_hs(i), q_v_hs(i), a_ext, q_bar, q_v_bar);
+            }
             q_tilde = q_bar + scheme.tau() * q_v_bar;
         }
         q_tildes(i) = q_tilde;
+        if(q_bars.size())
+            q_bars(i) = q_bar;
     }
 
     __global__ void abd_higher_order_integrator_update_state_kernel(
@@ -68,11 +86,46 @@ namespace
         cuda_tool::BufferView<Vector12>  q_v_hs,
         cuda_tool::CBufferView<Vector12> gravity,
         cuda_tool::CBufferView<Vector12> external_force_accs,
+        bool                             per_stage,
+        cuda_tool::CBufferView<Vector12> stage_vs,
+        cuda_tool::CBufferView<Vector12> older_qs,
+        cuda_tool::CBufferView<Vector12> older_q_vs,
+        cuda_tool::CBufferView<Vector12> accelerations,
         int                              n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
         if(i >= n)
             return;
+        if(per_stage)
+        {
+            // The contact rules after the stage give the velocity and the
+            // history, see ContactVelocityFilter.
+            const Vector12 q       = qs(i);
+            const Vector12 q_n     = q_ns(i);
+            const Vector12 q_v_n   = q_v_ns(i);
+            const bool     dynamic = !is_fixed(i) && is_dynamic(i);
+            const bool     older   = dynamic && older_qs.size() && older_q_vs.size();
+            if(!scheme.is_last_stage())
+            {
+                q_hs(i)   = older ? older_qs(i) : q_n;
+                q_v_hs(i) = older ? older_q_vs(i) : q_v_n;
+                return;
+            }
+            q_v_ns(i) = dynamic && stage_vs.size() ? stage_vs(i) : Vector12((q - q_n) / scheme.h);
+            q_hs(i)   = q_n;
+            q_v_hs(i) = q_v_n;
+            if(scheme.type == IntegratorType::BDF2 && older)
+            {
+                q_hs(i)   = older_qs(i);
+                q_v_hs(i) = older_q_vs(i);
+            }
+            else if(scheme.type == IntegratorType::Newmark)
+            {
+                q_v_hs(i) = dynamic && accelerations.size() ? accelerations(i) :
+                                                              Vector12::Zero();
+            }
+            return;
+        }
         const Vector12 q   = qs(i);
         const Vector12 q_n = q_ns(i);
         const Float    tau = scheme.tau();
@@ -165,10 +218,16 @@ class ABDHigherOrderIntegrator final : public ABDTimeIntegrator
                 info.q_tildes(),
                 info.gravities().cview(),
                 info.external_force_accs().cview(),
+                per_stage(),
+                per_stage() ? contact_filter->abd_stage_velocities() :
+                              cuda_tool::CBufferView<Vector12>{},
+                per_stage() ? contact_filter->abd_bars() : cuda_tool::BufferView<Vector12>{},
                 n);
             CUDA_TOOL_CHECK(cudaGetLastError());
         }
     }
+
+    bool per_stage() const { return contact_filter && contact_filter->per_stage(); }
 
     void do_update_state(UpdateVelocityInfo& info) override
     {
@@ -188,6 +247,15 @@ class ABDHigherOrderIntegrator final : public ABDTimeIntegrator
                 state->q_v_n_1s(),
                 info.gravities().cview(),
                 info.external_force_accs().cview(),
+                per_stage(),
+                per_stage() ? contact_filter->abd_stage_velocities() :
+                              cuda_tool::CBufferView<Vector12>{},
+                per_stage() ? contact_filter->abd_older_positions() :
+                              cuda_tool::CBufferView<Vector12>{},
+                per_stage() ? contact_filter->abd_older_velocities() :
+                              cuda_tool::CBufferView<Vector12>{},
+                per_stage() ? contact_filter->abd_accelerations() :
+                              cuda_tool::CBufferView<Vector12>{},
                 n);
             CUDA_TOOL_CHECK(cudaGetLastError());
         }

@@ -107,6 +107,11 @@ class SimEngine final : public backend::SimEngine
     // The velocity map, contact rules and history corrections of the stage
     // whose positions were just solved.
     void finish_stage();
+    // The contact rules after every stage with AL-IPC in unified mode.
+    void finish_stage_unified();
+    // One more AL solve of the stage, without contact or with prescribed rows.
+    SizeT al_extra_solve(bool contact, Float violation_tol);
+    SizeT m_frame_stalled_extra_solves = 0;
     void reset_frame_stats();
     void dump_global_surface();
     void dump_global_surface_pre_ccd(SizeT newton_iter);

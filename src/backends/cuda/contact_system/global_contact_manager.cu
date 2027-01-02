@@ -378,6 +378,7 @@ void GlobalContactManager::Impl::_build_contact_tabular(WorldVisitor& world)
     auto attr_resistance    = contact_models.find<Float>("resistance");
     auto attr_friction_rate = contact_models.find<Float>("friction_rate");
     auto attr_enabled       = contact_models.find<IndexT>("is_enabled");
+    auto attr_restitution   = contact_models.find<Float>("restitution");
 
     UIPC_ASSERT(attr_topo != nullptr, "topo is not found in contact tabular");
     UIPC_ASSERT(attr_resistance != nullptr, "resistance is not found in contact tabular");
@@ -430,8 +431,12 @@ void GlobalContactManager::Impl::_build_contact_tabular(WorldVisitor& world)
 
     // Rebuild inherited entries too: resize() preserves their old defaults
     // when an optimization step changes coefficients but not the table size.
-    h_contact_tabular.assign(
-        N * N, ContactCoeff{.kappa = default_kappa, .mu = friction_rate_view[0]});
+    h_contact_tabular.assign(N * N,
+                             ContactCoeff{.kappa       = default_kappa,
+                                          .mu          = friction_rate_view[0],
+                                          .restitution = attr_restitution ?
+                                                             attr_restitution->view()[0] :
+                                                             -1.0});
 
     // set the defined contact model
     for(SizeT i = 0; i < topo_view.size(); ++i)
@@ -460,6 +465,8 @@ void GlobalContactManager::Impl::_build_contact_tabular(WorldVisitor& world)
         }
 
         ContactCoeff coeff{.kappa = kk, .mu = mu};
+        if(attr_restitution)
+            coeff.restitution = attr_restitution->view()[i];
 
         auto upper                 = ids.x() * N + ids.y();
         h_contact_tabular[upper]   = coeff;

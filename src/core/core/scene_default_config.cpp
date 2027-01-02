@@ -131,6 +131,13 @@ static SceneConfigContract make_scene_config_contract()
         {"src/backends/cuda/contact_system/contact_velocity_filter.cu"},
         Json{{"enum", Json::array({"coulomb_and_solve_magnitude", "coulomb", "solve_magnitude"})}});
 
+    add("integrator/velocity_filter/energy_tolerance",
+        Float{1e-3},
+        "number",
+        "Relative tolerance of the energy limit on the al-ipc contact pipeline in unified mode. A group of touching bodies is slowed only when its kinetic plus gravity energy exceeds the limit by more than this fraction of its kinetic plus absolute gravity energy and the limit. 0 slows it at any rise above round-off. The extra solves converge only to the Newton tolerance, and the scheme itself lets the energy of resting stacks and chains rise slightly from frame to frame, so a tolerance of 0 can stop real motion.",
+        {"src/backends/cuda/contact_system/contact_velocity_filter.cu"},
+        Json{{"minimum", 0.0}});
+
     add("newton/max_iter",
         IndexT{1024},
         "integer",

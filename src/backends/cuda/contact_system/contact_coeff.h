@@ -10,6 +10,9 @@ class ContactCoeff
     Float kappa = 0.0;
     // friction coefficient
     Float mu = 0.0;
+    // restitution of the velocity filter; negative: the scene's
+    // integrator/velocity_filter/restitution
+    Float restitution = -1.0;
 };
 
 // Used in DiffSim:

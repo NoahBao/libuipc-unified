@@ -178,13 +178,14 @@ with the settings in its `main.cpp`. The C++ helper is
 | `gravity` | Vector3, m/s² | `[0, -9.8, 0]` | finite components | Global acceleration applied to dynamic bodies and FEM vertices. |
 | `integrator/type` | string | `"bdf1"` | `"bdf1"`, `"bdf2"`, `"newmark"`, `"sdirk2"` | Time integrator, see below. Start with BDF1; the others are second-order accurate in smooth motion and damp it less. |
 | `integrator/mode` | string | `"unified"` | `"unified"`, `"naive"` | How the higher-order integrators treat forces and contacts, see [naive mode](#naive-mode). Keep `"unified"`; `"naive"` is for comparisons. |
-| `integrator/velocity_filter/mode` | string | `"auto"` | `"auto"`, `"on"`, `"off"` | Contact velocity filter, see below. `"auto"` enables it for every integrator but BDF1, and for BDF1 when the restitution is positive. |
+| `integrator/velocity_filter/mode` | string | `"auto"` | `"auto"`, `"on"`, `"off"` | Contact velocity filter, see below. `"auto"` enables it for every integrator but BDF1, and for BDF1 when the restitution is positive. With `contact/constitution = "al-ipc"` in unified mode it enables the [contact rules after every stage](#contact-rules-after-every-stage-al-ipc) for every integrator, BDF1 included. |
 | `integrator/velocity_filter/restitution` | float | `0` | `[0, 1]` | Coefficient of restitution of all contacts. Used only while the filter is enabled. |
 | `integrator/velocity_filter/sweeps` | integer | `16` | `>= 1` | Most parallel sweeps of the filter over all contacts per frame. The filter stops earlier once it converges (see `tolerance`); if a frame reaches this limit first, a warning is logged once. Many scenes do not converge within 16 sweeps; raising the limit costs time and has not always helped (see `tolerance`). |
 | `integrator/velocity_filter/tolerance` | float, m/s | `0.001` | `> 0` | The sweeps stop once no contact changes its velocity by more than this in one sweep, checked every 4 sweeps. Each sweep updates every contact from the same velocities and divides a body's response among its contacts (mass splitting), so a body with many contacts, only a few of which push, converges slowly: at a fixed 16 sweeps, two colliding balls of `ball.msh` hanging from chains kept 49% of their kinetic energy at restitution 1, the same as at 0. |
 | `integrator/velocity_filter/newton_velocity_tol` | float, m/s | `0.005` | `> 0` | While the filter runs in unified mode, Newton uses the smaller of this and `newton/velocity_tol` (or its relative form). The filter reads the solve's contact impulses from the contact gradient at the final positions, which matches the motion only once the forces are balanced. Near an almost-closed barrier a loose tolerance leaves a gradient far larger than the force that acted: in the `jenga` example at `0.05`, a settling 17 kg block got a 6,774 N·s impulse while moving under 1 mm, and the BDF2 history correction turned it into 67 m/s of false velocity. Naive mode is not limited. |
 | `integrator/velocity_filter/affine_mass` | string | `"mass_and_stiffness"` | `"mass_and_stiffness"`, `"mass_and_diagonal_stiffness"`, `"mass"` | Matrix through which an affine body responds to the filter's impulses. `"mass_and_stiffness"` uses the matrix of the position solve, `M + tau^2 K` (`dt^2` in naive mode), so a stiff body responds rigidly. `"mass"` uses `M` alone: the filter can then reach its target velocity at a contact by setting the body's shape in motion instead of moving the whole body, which takes far less energy. A stiff body's position solve damps that shape motion within a frame, so the body keeps little of the restitution. The filter also reads the whole velocity, including stiff shape vibration. `"mass_and_diagonal_stiffness"` keeps only the diagonal of `K`, which splits the inverse into three 4x4 blocks, one per world axis. It matches `"mass_and_stiffness"` when the body does not rotate, but the diagonal also resists rotation, which `K` leaves free: a tetrahedron dropped onto one vertex at restitution 0.5 rebounded about twice as high as the restitution allows and kept tumbling. FEM vertices always use their mass. |
 | `integrator/velocity_filter/friction_limit` | string | `"coulomb_and_solve_magnitude"` | `"coulomb_and_solve_magnitude"`, `"coulomb"`, `"solve_magnitude"` | Cap on the size of a contact's friction impulse in the filter. `"coulomb"` is the friction coefficient times the contact's normal impulse in the step. `"solve_magnitude"` is the size of the friction impulse the position solve applied. `"coulomb_and_solve_magnitude"` is the larger of the two. See the filter section below for why `"coulomb"` alone can kick bodies. With `"solve_magnitude"`, the filter adds no friction for the normal impulses it adds itself. |
+| `integrator/velocity_filter/energy_tolerance` | float | `0.001` | `>= 0` | Relative tolerance of the energy limit (al-ipc pipeline, unified mode): a group is slowed only when its energy rises above the limit by more than this fraction of its kinetic plus absolute gravity energy and the limit. `0` slows it at any rise above round-off. The gravity energy depends on where gravity's zero is, so the tolerance does too. |
 | `cfl/enable` | flag | `0` | `0`, `1` | Enables the contact-system CFL step filter. This is an advanced/experimental high-speed-contact control; leave it off unless a scene has been diagnosed to need it. |
 
 Every integrator solves the same kind of position problem,
@@ -296,6 +297,56 @@ In contact-dense scenes this costs more Newton iterations per frame: in
 `wrecking_ball` with `bdf2` and `d_hat = 0.005`, 11.9 instead of 7.3. With the
 early exit, a collision there gave the filter contact impulses a thousand
 times the momentum change, and threw a cube out of the scene.
+
+### Contact rules after every stage (`al-ipc`)
+
+With `contact/constitution = "al-ipc"` in unified mode, the filter described
+above is replaced by contact rules that run after every stage, also the first
+stage of `sdirk2`, and use the AL solver itself instead of sweeps over the
+contacts. After a stage has been solved:
+
+1. **Without contact.** The stage is solved again from its solution with AL
+   contact off. Its velocity `v_free` is what all other forces do.
+2. **Filter.** The stage is solved again from its solution with each contact
+   that pushed in the stage (positive multiplier) held at
+   `J v >= target`, the contact Jacobian at the stage solution and a target
+   normal velocity: `-restitution` times the normal velocity at the start of
+   the stage if the contact separates there, otherwise `restitution` times the
+   speed at which its gap closes, estimated from the start of the stage and the
+   velocity one stage time earlier, and at most `-J v_free`. A contact
+   may not pull. Friction measures slip from `x_bar` and is bounded by the
+   contact's current multiplier. The result is the stage velocity, the closest
+   to `v_free` in the metric `M + tau^2 K` of the stage that obeys the
+   contacts; the positions stay those of the stage.
+3. **Energy limit.** Bodies that touch, through a contact that pushed in any
+   stage of the frame or at the end of the last one, form groups. If the
+   kinetic plus gravity energy of a group exceeds the largest such energy of
+   the same bodies at the ends of the last three frames by more than
+   `energy_tolerance` times its kinetic plus absolute gravity energy and the
+   limit, its velocities are scaled down to the limit. The shape energy of
+   affine bodies is left out: they are nearly rigid, so the small
+   deformations the solves leave swing it by far more than their kinetic
+   energy. Only affine bodies
+   are limited: a group with FEM vertices, or with a kinematic or externally
+   driven body, keeps its velocity. A contact with a fixed body or a ground
+   plane marks a body as touching but joins no group.
+4. **History.** `bdf2` (after the frame) and `sdirk2` (after its first stage)
+   correct the older state they extrapolate from, as if the new contacts had
+   already existed then: the velocity is the closest to the start velocity that
+   obeys the contacts still pushing after the filter, the position the same for
+   the displacement over the frame or stage. `newmark` takes its next
+   acceleration from the forces without contact plus the smallest contact
+   forces with which the velocity one frame later still obeys the contacts.
+   These are more AL solves of the stage, in the contact geometry at the start
+   of the frame for the older state. `bdf1` needs no history.
+
+Each extra solve stops when Newton converges and every held contact is within
+`integrator/velocity_filter/newton_velocity_tol * tau` of its AL fixed point,
+or at `newton/max_iter` with a warning. A frame with pushing contacts costs 2
+to 5 more solves per stage, usually a few Newton iterations each. The keys
+`sweeps`, `tolerance`, `affine_mass` and `friction_limit` do not apply.
+Not included: the `sdirk2` rule that keeps friction carried from the first
+stage from reversing a slip in the second.
 
 ## Newton solve
 

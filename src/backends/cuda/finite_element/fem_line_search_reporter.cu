@@ -71,6 +71,52 @@ namespace
         gravity(i)    = -m * gravities(i).dot(xs(i));
     }
 
+    // H d of the frozen reporter Hessian (FEMLinearSubsystem::freeze_elastic())
+    __global__ void FEMLineSearchReporter_frozen_product_kernel(
+        cuda_tool::CTripletMatrixView<Float, 3, 3> H,
+        cuda_tool::CBufferView<Vector3>            xs,
+        cuda_tool::CBufferView<Vector3>            x0s,
+        cuda_tool::BufferView<Vector3>             out,
+        int                                        offset,
+        int                                        n)
+    {
+        int t = blockIdx.x * blockDim.x + threadIdx.x;
+        if(t >= n)
+            return;
+        const int I = offset + t;
+        const int i = H.row_indices()(I);
+        const int j = H.col_indices()(I);
+        if(i < 0 || j < 0 || i > j)
+            return;
+        const Matrix3x3 B  = H.values()(I);
+        const Vector3   Bd = B * (xs(j) - x0s(j));
+        for(int k = 0; k < 3; ++k)
+            atomicAdd(&out(i)(k), Bd(k));
+        if(i != j)
+        {
+            const Vector3 Btd = B.transpose() * (xs(i) - x0s(i));
+            for(int k = 0; k < 3; ++k)
+                atomicAdd(&out(j)(k), Btd(k));
+        }
+    }
+
+    // the quadratic g.d + 1/2 d.H d per vertex, without its constant part
+    __global__ void FEMLineSearchReporter_frozen_energy_kernel(
+        cuda_tool::CDenseVectorView<Float> g0,
+        cuda_tool::CBufferView<Vector3>    products,
+        cuda_tool::CBufferView<Vector3>    xs,
+        cuda_tool::CBufferView<Vector3>    x0s,
+        cuda_tool::BufferView<Float>       energies,
+        int                                n)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if(i >= n)
+            return;
+        const Vector3 d = xs(i) - x0s(i);
+        const Vector3 g = g0.segment<3>(i * 3).as_eigen();
+        energies(i)     = g.dot(d) + 0.5 * d.dot(products(i));
+    }
+
     __global__ void FEMLineSearchReporter_combine_energy_kernel(
         cuda_tool::CVarView<Float> kinetic_energy,
         cuda_tool::CVarView<Float> reporter_energy,
@@ -158,6 +204,30 @@ void FEMLineSearchReporter::Impl::compute_energy(LineSearcher::ComputeEnergyInfo
     }
 
     // Collect the energy from all reporters
+    if(fem().elastic_frozen)
+    {
+        // the quadratic about frozen_xs (FEMLinearSubsystem::freeze_elastic())
+        const int n = (int)fem().xs.size();
+        reporter_energies.resize_discard(n);
+        if(n == 0)
+            return;
+        auto& P = fem().frozen_products;
+        P.resize_discard(n);
+        P.fill(Vector3::Zero());
+        const int count = (int)fem().frozen_hessians.triplet_count() - n;
+        if(count > 0)
+        {
+            auto k = FEMLineSearchReporter_frozen_product_kernel;
+            k<<<cuda_tool::best_grid_dim(count, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
+                fem().frozen_hessians.cview(), fem().xs.cview(), fem().frozen_xs.cview(), P.view(), n, count);
+            CUDA_TOOL_CHECK(cudaGetLastError());
+        }
+        auto k = FEMLineSearchReporter_frozen_energy_kernel;
+        k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
+            fem().frozen_gradients.cview(), P.cview(), fem().xs.cview(), fem().frozen_xs.cview(), reporter_energies.view(), n);
+        CUDA_TOOL_CHECK(cudaGetLastError());
+        return;
+    }
     {
         auto         reporter_view = reporters.view();
         span<IndexT> counts        = reporter_energy_offsets_counts.counts();

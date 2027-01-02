@@ -1,5 +1,6 @@
 #include <affine_body/abd_time_integrator.h>
 #include <time_integrator/bdf1_flag.h>
+#include <contact_system/contact_velocity_filter.h>
 
 namespace uipc::backend::cuda
 {
@@ -74,7 +75,14 @@ class ABDBDF1Integrator final : public ABDTimeIntegrator
     {
         // require the BDF1 flag
         require<BDF1Flag>();
+        contact_filter = find<ContactVelocityFilter>();
     }
+
+    SimSystemSlot<ContactVelocityFilter> contact_filter;
+
+    // With the contact rules after every stage, x_bar is q_prev and the
+    // velocity is the filter's.
+    bool per_stage() const { return contact_filter && contact_filter->per_stage(); }
 
     virtual void do_init(InitInfo& info) override {}
 
@@ -96,6 +104,9 @@ class ABDBDF1Integrator final : public ABDTimeIntegrator
                 info.dt(),
                 n);
             CUDA_TOOL_CHECK(cudaGetLastError());
+            if(per_stage())
+                cuda_tool::BufferLaunch().copy<Vector12>(contact_filter->abd_bars(),
+                                                         info.q_prevs().cview());
         }
     }
 
@@ -108,6 +119,9 @@ class ABDBDF1Integrator final : public ABDTimeIntegrator
             k<<<cuda_tool::best_grid_dim(n, k), cuda_tool::best_block_dim(k), 0, nullptr>>>(
                 info.qs().cview(), info.q_vs(), info.q_prevs().cview(), info.dt(), n);
             CUDA_TOOL_CHECK(cudaGetLastError());
+            if(per_stage() && contact_filter->abd_stage_velocities().size() == (SizeT)n)
+                cuda_tool::BufferLaunch().copy<Vector12>(
+                    info.q_vs(), contact_filter->abd_stage_velocities());
         }
     }
 };

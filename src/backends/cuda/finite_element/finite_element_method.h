@@ -304,6 +304,18 @@ class FiniteElementMethod final : public SimSystem
         cuda_tool::DeviceBuffer<Vector3> x_tildes;  // Predicted Positions
         cuda_tool::DeviceBuffer<Vector3> x_prevs;   // Positions at last frame
         cuda_tool::DeviceBuffer<Float>   masses;    // Mass
+
+        // While elastic_frozen, the energy of the FEM reporters (elastics
+        // and animated constraints) is its quadratic about frozen_xs:
+        // E = g.d + 1/2 d.H d with d = x - frozen_xs
+        // (FEMLinearSubsystem::freeze_elastic()). frozen_hessians holds the
+        // kinetic Hessian in its first xs.size() triplets and the reporters'
+        // after them, upper-triangle blocks as the producers wrote them.
+        bool                                     elastic_frozen = false;
+        cuda_tool::DeviceBuffer<Vector3>         frozen_xs;
+        cuda_tool::DeviceDenseVector<Float>      frozen_gradients;
+        cuda_tool::DeviceTripletMatrix<Float, 3> frozen_hessians;
+        cuda_tool::DeviceBuffer<Vector3>         frozen_products;  // H d
         cuda_tool::DeviceBuffer<Float>   thicknesses;  // Thickness
 
         cuda_tool::DeviceBuffer<Vector3> vertex_external_forces;  // per-vertex F_ext

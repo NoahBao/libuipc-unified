@@ -101,8 +101,29 @@ inline UIPC_GENERIC void edge_edge_tangent_basis(const Eigen::Vector<T, 3>& Ea0,
                                                  Eigen::Matrix<T, 3, 2>& basis)
 {
     Eigen::Vector<T, 3> v01 = Ea1 - Ea0;
+    Eigen::Vector<T, 3> e23 = Eb1 - Eb0;
     basis.col(0)            = v01.normalized();
-    basis.col(1)            = v01.cross(Eb1 - Eb0).cross(v01).normalized();
+    Eigen::Vector<T, 3> n   = v01.cross(e23);
+    if(n.squaredNorm() <= T(1e-24) * v01.squaredNorm() * e23.squaredNorm())
+    {
+        // Parallel edges: the normal is the part of their separation
+        // across the edges, or any direction across them.
+        const Eigen::Vector<T, 3> d = Ea0 - Eb0;
+        n = d - (d.dot(v01) / v01.squaredNorm()) * v01;
+        if(n.squaredNorm() <= T(1e-24) * d.squaredNorm() || n.squaredNorm() == T(0))
+        {
+            const Eigen::Vector<T, 3> a = basis.col(0);
+            Eigen::Vector<T, 3>       axis = Eigen::Vector<T, 3>::UnitX();
+            if(std::abs(a.y()) < std::abs(a.x()) && std::abs(a.y()) <= std::abs(a.z()))
+                axis = Eigen::Vector<T, 3>::UnitY();
+            else if(std::abs(a.z()) < std::abs(a.x()))
+                axis = Eigen::Vector<T, 3>::UnitZ();
+            n = a.cross(axis);
+        }
+        basis.col(1) = n.cross(v01).normalized();
+        return;
+    }
+    basis.col(1) = n.cross(v01).normalized();
 }
 
 template <typename T>
@@ -124,6 +145,22 @@ inline UIPC_GENERIC void edge_edge_closest_point(const Eigen::Vector<T, 3>& Ea0,
     Eigen::Vector<T, 2> rhs;
     rhs[0] = -e20.dot(e01);
     rhs[1] = e20.dot(e23);
+
+    const T a = coefMtr(0, 0), b = coefMtr(0, 1), c = coefMtr(1, 1);
+    if(a * c - b * b <= T(1e-12) * a * c)
+    {
+        // Parallel edges have no single closest pair: take the middle of
+        // their overlap along edge a, and the point of edge b next to it.
+        auto clamp01 = [](T v) { return v < T(0) ? T(0) : (v > T(1) ? T(1) : v); };
+        const T t0 = a > T(0) ? (-e20.dot(e01)) / a : T(0);  // Eb0 along edge a
+        const T t1 = a > T(0) ? (e23.dot(e01) - e20.dot(e01)) / a : T(0);  // Eb1
+        const T lo = clamp01(t0 < t1 ? t0 : t1);
+        const T hi = clamp01(t0 < t1 ? t1 : t0);
+        gamma[0]   = T(0.5) * (lo + hi);
+        const Eigen::Matrix<T, 1, 3> p = e20 + gamma[0] * e01;  // Ea(gamma0) - Eb0
+        gamma[1] = c > T(0) ? clamp01(p.dot(e23) / c) : T(0);
+        return;
+    }
 
     // Note: don't use Eigen solve, it doesn't work for CUDA
     gamma = cuda_tool::eigen::inverse(coefMtr) * rhs;

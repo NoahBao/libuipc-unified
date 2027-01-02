@@ -40,8 +40,10 @@ class UIPC_CORE_API ContactTabular final
                   bool                  enable = true,
                   const Json&           config = default_config());
 
-    // No per-model extension keys are currently defined. A non-empty config
-    // is rejected instead of being silently ignored.
+    // The only per-model config key is "restitution", a number in [0, 1]:
+    // the restitution of the velocity filter for this pair of elements. A
+    // model without it uses integrator/velocity_filter/restitution. Any other
+    // key is rejected instead of being silently ignored.
 
     ContactModel at(IndexT i, IndexT j) const;
 

@@ -628,6 +628,39 @@ assertions).
   unchanged by it. Cost in that scene: 11.9 Newton iterations per step
   instead of 7.3 around the collision, 10.1 on average over 1000 frames.
 
+- **Newmark on the `al-ipc` per-stage pipeline rings without damping, and
+  `95_time_integrator_contact` "inelastic impact" fails its end-height check
+  for the rigid cube (2026-12-31; accepted, test left as is).** Newmark's
+  average-acceleration form keeps the highest modes of a stiff body (affine
+  shape modes, FEM element modes) at a factor near -1 per step. After landing,
+  the rigid cube's shape acceleration beats slowly between 0 and about
+  150 m/s² (period about 72 frames); while it is above about 80 m/s², the
+  stage solve's contacts drop out every other frame and the cube lifts a few
+  micrometres. The test checks only the last frame against
+  `1.01 * d_hat` (1 µm of slack), so it passes or fails with the phase of the
+  beat: with the acceleration correction's force cap (below) frame 100 lands on
+  a lift (0.107 mm against 0.101 mm), without it on rest (0.100 mm), although
+  the cap lowers the highest lift in frames 27-80 from 0.222 mm to 0.116 mm.
+  Rebound with the cap: 0.068 mm (0.128 mm without). This is the one failing
+  `uipc.sim_case` case (107/108).
+
+  The same ringing made the FEM cube hop in "sliding". The acceleration
+  correction (a contact solve on the velocity one step later, `v + h a`)
+  pushed a vibrating vertex only on its downward swing and, through the stiff
+  frozen energy, lifted the whole cube (centre up to 104 m/s² against the
+  stage's 25 m/s²). The correction now caps each loaded row's force at
+  `h / tau` times the row's stage force: a row over the cap has its target
+  moved toward the prediction and the correction is solved again (at most 3
+  passes); what remains over scales the whole correction. Highest rise of the
+  Newmark FEM cube over 11 starting speeds 0.90-1.10 m/s: 7-21 mm at most
+  speeds without the cap, 0.8-3.2 mm with it except 0.98 m/s (10.5 mm) and
+  0.93 m/s (slides 0.361 m, just past the 0.353 m bound). The test's own
+  1.00 m/s passes. Which speed fails depends on chance, as the ringing is
+  still there. The IPC pipeline does not run this correction and its cube does
+  not rise at any of these speeds. Prefer BDF2 or SDIRK2 for stiff bodies in
+  contact on the per-stage pipeline; Newmark damping (`gamma > 0.5`) was
+  rejected because it makes the scheme first order.
+
 - **Published wheels through 0.0.27 need the CUDA 12 cuBLAS runtime; current
   source removes it**: package
   installation and `import uipc` succeed, but `Engine("cuda", ...)` fails on

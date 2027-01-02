@@ -167,6 +167,7 @@ class ABDLinearSubsystem final : public DiagLinearSubsystem
         void  _report_reporter_extents(bool gradient_only);
         void  _prepare_reporter_buffers();
         void  _compute_kinetic_shape(bool gradient_only, cudaStream_t stream);
+        void  freeze_shape(bool frozen);
         void  _assemble_kinetic_shape(IndexT&                       offset,
                                       GlobalLinearSystem::DiagInfo& info,
                                       cudaStream_t                  stream);
@@ -271,6 +272,15 @@ class ABDLinearSubsystem final : public DiagLinearSubsystem
 
     friend class ABDLinearSubsystemReporter;
     friend class AffineBodyConstitutionDiffVolume;
+
+  public:
+    // Replace the shape energy of every body with its quadratic about the
+    // current q (gradient and Hessian with the factor dt^2 of the
+    // potentials), until freeze_shape(false). The extra solves of the contact
+    // rules use it: their problems are quadratic in the Hessian of their start.
+    void freeze_shape(bool frozen);
+
+  private:
     auto shape_gradients() const noexcept
     {
         return m_impl.body_id_to_shape_gradient.cview();
