@@ -1,0 +1,46 @@
+{
+    // Number of balls in the row, and how many of them, counted from the
+    // left, start raised.
+    "balls": 5,
+    "lifted": 1,
+    // Angle of the raised balls' strings from the vertical, in degrees.
+    "lift_angle": 30,
+    // Ball radius in m, and the distance in m from the line through a ball's
+    // two string anchors to its centre (the pendulum length). 6.34 matches
+    // the rigid cradle's four-link chains.
+    "ball_radius": 2.0,
+    "length": 6.34,
+    // Gap in m between neighbouring balls at rest. It must be above
+    // contact/d_hat, or the balls start inside the contact barrier.
+    "ball_gap": 0.025,
+    // Height in m of the string anchors.
+    "top": 10.0,
+    // The balls: density in kg/m^3 (a 2 m ball weighs 33.5 t at 1000),
+    // Young's modulus in MPa and Poisson's ratio (Stable Neo-Hookean).
+    "ball_density": 1000,
+    "youngs_modulus": 20,
+    "poisson_ratio": 0.45,
+    // The strings: each ball hangs from two, anchored this far in m in
+    // front of and behind the row, so it swings only in the row's plane.
+    // Springs per string, Young's modulus in GPa, radius in m and density in
+    // kg/m^3. At 50 GPa and 0.05 m a string stretches about 2 mm under a
+    // 33.5 t ball. One spring keeps each string straight: with more, a string
+    // that goes slack can buckle, and Newmark then gains energy in the light,
+    // stiff joints between the springs until the run blows up.
+    "string_spread": 2.0,
+    "string_segments": 1,
+    "string_stiffness": 50,
+    "string_radius": 0.05,
+    "string_density": 1000,
+    // The strings meet at a junction this far in m above the top of the
+    // ball. From there one spring runs to each surface vertex of a cap of
+    // this half-angle in degrees, stitched to it with this stiffness in N/m,
+    // so the weight spreads over the cap (about 120 vertices at 25 degrees).
+    "harness_height": 0.8,
+    "harness_cap_angle": 25,
+    "stitch_stiffness": 1e8,
+    "frames": 800,
+    // Tet mesh of a ball, a unit sphere centred at the origin: a file in the
+    // tetmesh assets folder, or an absolute path.
+    "ball_mesh": "sphere.msh"
+}

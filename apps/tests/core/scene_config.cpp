@@ -13,7 +13,7 @@ TEST_CASE("scene_config_schema_and_validation", "[scene][config]")
 
     REQUIRE(schema.at("schemaVersion") == 1);
     REQUIRE(schema.at("strictUnknownKeys") == true);
-    REQUIRE(entries.size() == 61);
+    REQUIRE(entries.size() == 62);
     REQUIRE(entries.at("diff_sim/linear_system/tol_rate").at("default").get<Float>()
             == Catch::Approx(1e-14));
     REQUIRE(entries.at("diff_sim/linear_system/max_iter").at("default").get<IndexT>() == 30000);
@@ -188,6 +188,17 @@ TEST_CASE("tabular_extension_configs_are_not_silently_ignored", "[scene][config]
         contact_a, contact_b, 0.0, std::numeric_limits<Float>::infinity()));
     REQUIRE_FALSE(contact.default_model_is_user_set());
     REQUIRE_NOTHROW(contact.insert(contact_a, contact_b, 0.0, -1.0));
+
+    // "restitution" is the one per-model key, in [0, 1].
+    REQUIRE_THROWS(
+        contact.insert(contact_a, contact_b, 0.5, 1.0e8, true, Json{{"restitution", 1.5}}));
+    REQUIRE_THROWS(contact.insert(
+        contact_a, contact_b, 0.5, 1.0e8, true, Json{{"restitution", "high"}}));
+    REQUIRE_NOTHROW(
+        contact.insert(contact_a, contact_b, 0.5, 1.0e8, true, Json{{"restitution", 0.25}}));
+    REQUIRE(contact.at(contact_a.id(), contact_b.id()).config()["restitution"] == 0.25);
+    REQUIRE_NOTHROW(contact.insert(contact_a, contact_a, 0.5, 1.0e8));
+    REQUIRE_FALSE(contact.at(contact_a.id(), contact_a.id()).config().contains("restitution"));
 
     auto& subscene   = scene.subscene_tabular();
     auto  subscene_a = subscene.create("a");
